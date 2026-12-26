@@ -1,32 +1,25 @@
 /*
- * shell.m —— 重返未来:1999 (macCatalyst / PlayCover) 自定义启动壳
+ * shell.m —— 重返未来:1999 (macCatalyst / PlayCover) 自定义启动壳 v2.0
  *
- * 这一层壳替换掉 Wrapper/1999.app/1999（原始 71632 字节的 Unity iOS 引导壳，
- * FairPlay 加密，不能改也不能重签），在 PlayCover 环境里做四件事：
+ * 核心能力：
+ *   1) 动态特征码扫描 UnityFramework（无需硬编码偏移，跨 4.0 / 4.1+ / 多区服自动适配）
+ *      - 定位 ZProj.ScreenAdaption.WHRateThreshold（0.01f -> 0.7537f），移除黑边遮罩
+ *      - 解码紧邻的 ADRP + LDR 指令精确推导 DesignWidth / DesignHeight 地址
+ *   2) 运行时配置驱动（读取 ~/Library/Application Support/R1999Mac/config.plist）
+ *      - 去黑边开关、设计分辨率模式（16:9 原生 / 16:10 MacBook / 4:3 iPad / 自定义）
+ *      - 可选 CADisplayLink 帧率上限（默认不干预，支持 60Hz / 实验性 120Hz）
+ *      - NSURLSession 后台下载修复（解决 macCatalyst 热更新卡死）
+ *      - 可选 IPv4 强制兜底（解决无 IPv6 路由环境下的 Network is unreachable）
+ *   3) PlayTools 兜底加载 + 结构化启动诊断日志（shell-last-run.log）
  *
- *   1) hook  CADisplayLink -setPreferredFramesPerSecond:  把帧率上限放到 120
- *   2) patch UnityFramework 里 ZProj.ScreenAdaption.WHRateThreshold
- *      0x54daafc: movk w9,#0x3c23,lsl#16 (0.01f)  ->  movk w9,#0x3f40,lsl#16 (0.7537f)
- *      → _AutoAdapterMask() 永不激活黑边遮罩
- *   3) patch UnityFramework 里的设计分辨率常量（0x6e07a30 = 1920.0f / 0x6e07a34 = 1080.0f）
- *      → 默认改成 1440x1080，让 UI 直接按 4:3 排布（可用环境变量关掉）
- *   4) 把 PlayTools（鼠标/键盘映射）准备好，然后按标准 Unity iOS API 拉起 UnityFramework
+ * 关键注意事项：
+ *   - 绝不调用 setDataBundleId:，否则 Unity 会去 UnityFramework.framework/Data/ 找
+ *     global-metadata.dat，导致 IL2CPP 初始化失败退出。
+ *   - 入口由 entry.s 的 0x1200 护栏保护，避免 PlayCover 注入路径字符串覆写代码。
  *
- * 关键点：**不要**调用 setDataBundleId:。
- *   一旦设置 bundle id，Unity 会去 UnityFramework.framework/Data/ 下找
- *   global-metadata.dat，而这个 App 的元数据在 1999.app/Data/Managed/Metadata/ 下，
- *   结果就是启动即黑屏/秒退。原壳不做这件事，我们也不做。
- *
- * 编译方式见 build.sh（本质：）
- *   clang -c shell.m -o shell.o -target arm64-apple-ios18.0-macabi -fobjc-arc -fblocks
- *   clang entry.o shell.o -o 1999 -target arm64-apple-ios18.0-macabi \
- *         -framework Foundation \
- *         -F "$HOME/Library/Frameworks" \
- *         -Wl,-weak_framework,PlayTools -Wl,-rpath,"$HOME/Library/Frameworks"
- *
- * 返回值约定（和实测一致，方便看崩溃日志区分阶段）：
- *   0  = 已经把控制权交给 Unity（正常情况下 Unity 不再返回）
- *   11 = UnityFramework 里找不到 UnityFramework 类
+ * 返回值约定：
+ *   0  = 控制权已交给 Unity
+ *   11 = 找不到 UnityFramework 类
  *   12 = UnityFramework.framework 加载失败 / getInstance 返回 nil
  */
 
@@ -34,47 +27,77 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <dlfcn.h>
+#import <libkern/OSCacheControl.h>
 #import <mach/mach.h>
 #import <mach/vm_map.h>
 #import <mach/vm_prot.h>
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
-#import <mach-o/ldsyms.h>     /* _mh_execute_header */
+#import <mach-o/ldsyms.h>
+#import <netdb.h>
+#import <sys/socket.h>
+#import <sys/stat.h>
 #import <stdio.h>
 #import <stdlib.h>
 #import <stdarg.h>
+#import <stdint.h>
 #import <string.h>
 
-/* ============================ 偏移与常量 ============================ */
+/* ============================ 常量 ============================ */
 
-/* ZProj.ScreenAdaption 静态字段在 UnityFramework 里的文件偏移
- * （UnityFramework 是 cryptid=0 明文，偏移即磁盘偏移，vm 里用 image_base + 同偏移） */
-#define R1999_OFF_THRESHOLD      0x54daafcULL   /* movk w9,#0x3c23,lsl#16 ; str w9,[x8,#8] 紧跟其后 */
-#define R1999_OFF_DESIGN         0x6e07a30ULL   /* float DesignWidth ; float DesignHeight */
+/* 阈值补丁指令模板（movk wRd, #0x3f40, lsl #16 -> 0x3f40d70a ≈ 0.7537f） */
+#define R1999_INSN_MOVZ_MASK     0xFFFFFFE0U
+#define R1999_INSN_MOVZ_D70A     0x529AE140U   /* mov  wRd, #0xd70a          */
+#define R1999_INSN_MOVK_ORIG     0x72A78460U   /* movk wRd, #0x3c23, lsl #16 */
+#define R1999_INSN_MOVK_PATCHED  0x72A7E800U   /* movk wRd, #0x3f40, lsl #16 */
+#define R1999_INSN_STR_MASK      0xFFFFFC1FU
+#define R1999_INSN_STR_OFF8      0xB9000800U   /* str  wRd, [xRn, #8]        */
 
-/* 阈值补丁前/后的 4 字节机器码 */
-static const unsigned char kThreshOrig[4] = { 0x69, 0x84, 0xa7, 0x72 }; /* 0x3c23d70a = 0.01f   */
-static const unsigned char kThreshNew [4] = { 0x09, 0xe8, 0xa7, 0x72 }; /* 0x3f40d70a ~ 0.7537f */
+#define R1999_DESIGN_W_MIN       1900.0f
+#define R1999_DESIGN_W_MAX       1940.0f
+#define R1999_DESIGN_H_MIN       1060.0f
+#define R1999_DESIGN_H_MAX       1100.0f
 
-/* 设计分辨率：只有当前值仍是原版 1920 附近才改，避免二进制品已被改过时重复写 */
-#define R1999_DESIGN_MIN         1900.0f
-#define R1999_DESIGN_MAX         1940.0f
-#define R1999_DESIGN_W_DEFAULT   1440.0f
-#define R1999_DESIGN_H_DEFAULT   1080.0f
+#define R1999_PROT_RWX           (VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE | VM_PROT_COPY)
+#define R1999_PROT_RX            (VM_PROT_READ | VM_PROT_EXECUTE)
+#define R1999_PROT_RW            (VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY)
+#define R1999_PAGE_MASK          (~(uintptr_t)0x3FFFULL)
+#define R1999_PATCH_PAGE_SIZE    ((vm_size_t)0x4000)
 
-/* 帧率上限 */
-#define R1999_MAX_FPS            120L
-
-/* vm_protect 的保护位（和实测二进制里用的立即数一致，别改成 VM_PROT_DEFAULT）
- *   0x17 = READ|WRITE|EXECUTE|COPY   0x13 = READ|WRITE|COPY */
-#define R1999_PROT_RWX           0x17
-#define R1999_PROT_RW            0x13
-#define R1999_PATCH_REGION       0x4000ULL      /* 一个页，覆盖两个热点里的任一个 */
-
-/* 注入后的 UnityFramework 位于 <app>/Frameworks/UnityFramework.framework */
 static NSString *const kUnityFrameworkDirName = @"/Frameworks/UnityFramework.framework";
+static NSString *const kSupportRelDir = @"Library/Application Support/R1999Mac";
+
+/* ============================ 运行时配置 ============================ */
+
+typedef struct {
+    BOOL removeLetterbox;
+    BOOL overrideDesignResolution;
+    float designWidth;
+    float designHeight;
+    NSInteger fpsCap; /* 0 = 不干预, 60 / 120 = 限制上限 */
+    BOOL fixBackgroundDownload;
+    BOOL forceIPv4;
+    uint64_t cachedThresholdOffset;
+    uint64_t cachedDesignOffset;
+    char cachedUnityUUID[40];
+} R1999RuntimeConfig;
+
+static R1999RuntimeConfig gConfig;
+static volatile BOOL gForceIPv4 = NO;
+static FILE *gLogFile = NULL;
 
 /* ============================== 日志 ============================== */
+
+static void r1999_log_open(void)
+{
+    NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:kSupportRelDir];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:nil];
+    NSString *logPath = [dir stringByAppendingPathComponent:@"shell-last-run.log"];
+    gLogFile = fopen(logPath.fileSystemRepresentation, "w");
+}
 
 static void r1999_log(const char *fmt, ...)
 {
@@ -83,15 +106,192 @@ static void r1999_log(const char *fmt, ...)
     vfprintf(stderr, fmt, ap);
     va_end(ap);
     fflush(stderr);
+
+    if (gLogFile != NULL) {
+        va_list ap2;
+        va_start(ap2, fmt);
+        vfprintf(gLogFile, fmt, ap2);
+        va_end(ap2);
+        fflush(gLogFile);
+    }
 }
 
-/* ====================== 1) CADisplayLink 帧率 hook ====================== */
+/* ============================ 配置加载 ============================ */
 
-/* 把 setPreferredFramesPerSecond: 夹到 [1, 120]。
- * 原实现（Unity 2022 LTS）在某些分辨率下会请求 30/60，macCatalyst 下
- * ProMotion 屏其实能跑 120，夹一下即可，不需要自己造 CVDisplayLink。 */
+static void r1999_load_config(void)
+{
+    memset(&gConfig, 0, sizeof(gConfig));
+    gConfig.removeLetterbox = YES;
+    gConfig.overrideDesignResolution = NO; /* 默认保留 1920x1080，16:9 零变形 */
+    gConfig.designWidth = 1920.0f;
+    gConfig.designHeight = 1080.0f;
+    gConfig.fpsCap = 0;                    /* 默认不干预帧率，稳定优先 */
+    gConfig.fixBackgroundDownload = YES;
+    gConfig.forceIPv4 = NO;
+
+    NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:kSupportRelDir];
+    NSString *cfgPath = [dir stringByAppendingPathComponent:@"config.plist"];
+    NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:cfgPath];
+    if (dict != nil) {
+        r1999_log("[r1999shell] 已加载配置: %s\n", cfgPath.fileSystemRepresentation);
+
+        if (dict[@"removeLetterbox"] != nil) {
+            gConfig.removeLetterbox = [dict[@"removeLetterbox"] boolValue];
+        }
+        if (dict[@"fixBackgroundDownload"] != nil) {
+            gConfig.fixBackgroundDownload = [dict[@"fixBackgroundDownload"] boolValue];
+        }
+        if (dict[@"forceIPv4"] != nil) {
+            gConfig.forceIPv4 = [dict[@"forceIPv4"] boolValue];
+        }
+
+        NSString *resMode = dict[@"designResolutionMode"];
+        if ([resMode isEqualToString:@"macbook16x10"]) {
+            gConfig.overrideDesignResolution = YES;
+            gConfig.designWidth = 1728.0f;
+            gConfig.designHeight = 1080.0f;
+        } else if ([resMode isEqualToString:@"ipad4x3"]) {
+            gConfig.overrideDesignResolution = YES;
+            gConfig.designWidth = 1440.0f;
+            gConfig.designHeight = 1080.0f;
+        } else if ([resMode isEqualToString:@"custom"]) {
+            float cw = [dict[@"customDesignWidth"] floatValue];
+            float ch = [dict[@"customDesignHeight"] floatValue];
+            if (cw >= 640.0f && cw <= 7680.0f && ch >= 480.0f && ch <= 4320.0f) {
+                gConfig.overrideDesignResolution = YES;
+                gConfig.designWidth = cw;
+                gConfig.designHeight = ch;
+            }
+        } else {
+            gConfig.overrideDesignResolution = NO;
+        }
+
+        NSString *fpsMode = dict[@"fpsCapMode"];
+        if ([fpsMode isEqualToString:@"cap60"]) {
+            gConfig.fpsCap = 60;
+        } else if ([fpsMode isEqualToString:@"cap120"]) {
+            gConfig.fpsCap = 120;
+        } else {
+            gConfig.fpsCap = 0;
+        }
+
+        if (dict[@"cachedThresholdOffset"] != nil) {
+            gConfig.cachedThresholdOffset = [dict[@"cachedThresholdOffset"] unsignedLongLongValue];
+        }
+        if (dict[@"cachedDesignOffset"] != nil) {
+            gConfig.cachedDesignOffset = [dict[@"cachedDesignOffset"] unsignedLongLongValue];
+        }
+        NSString *uuid = dict[@"cachedUnityUUID"];
+        if ([uuid isKindOfClass:[NSString class]] && uuid.length > 0 && uuid.length < sizeof(gConfig.cachedUnityUUID)) {
+            strlcpy(gConfig.cachedUnityUUID, uuid.UTF8String, sizeof(gConfig.cachedUnityUUID));
+        }
+    } else {
+        r1999_log("[r1999shell] 未找到配置文件，使用默认策略（去黑边=开, 16:9原生, 后台下载修复=开）\n");
+    }
+
+    /* 环境变量覆盖（方便 CLI 调试） */
+    const char *envNoLetterbox = getenv("R1999_DISABLE_LETTERBOX_PATCH");
+    if (envNoLetterbox != NULL && strcmp(envNoLetterbox, "1") == 0) {
+        gConfig.removeLetterbox = NO;
+    }
+    const char *envIPv4 = getenv("R1999_FORCE_IPV4");
+    if (envIPv4 != NULL && strcmp(envIPv4, "1") == 0) {
+        gConfig.forceIPv4 = YES;
+    }
+    const char *envFPS = getenv("R1999_FPS_CAP");
+    if (envFPS != NULL) {
+        long v = strtol(envFPS, NULL, 10);
+        if (v == 60 || v == 120) {
+            gConfig.fpsCap = (NSInteger)v;
+        }
+    }
+
+    gForceIPv4 = gConfig.forceIPv4;
+    r1999_log("[r1999shell] 策略: removeLetterbox=%d designOverride=%d(%.0fx%.0f) fpsCap=%ld bgDownloadFix=%d forceIPv4=%d\n",
+              gConfig.removeLetterbox,
+              gConfig.overrideDesignResolution,
+              gConfig.designWidth,
+              gConfig.designHeight,
+              (long)gConfig.fpsCap,
+              gConfig.fixBackgroundDownload,
+              gConfig.forceIPv4);
+}
+
+/* ====================== 1) 可选 IPv4 兜底 interpose ====================== */
+
+static int r1999_getaddrinfo(const char *hostname,
+                             const char *servname,
+                             const struct addrinfo *hints,
+                             struct addrinfo **res)
+{
+    if (!gForceIPv4) {
+        return getaddrinfo(hostname, servname, hints, res);
+    }
+
+    struct addrinfo localHints;
+    if (hints != NULL) {
+        localHints = *hints;
+        if (localHints.ai_family == AF_UNSPEC) {
+            localHints.ai_family = AF_INET;
+        }
+    } else {
+        memset(&localHints, 0, sizeof(localHints));
+        localHints.ai_family = AF_INET;
+    }
+    return getaddrinfo(hostname, servname, &localHints, res);
+}
+
+__attribute__((used, section("__DATA,__interpose")))
+static struct {
+    const void *replacement;
+    const void *original;
+} gR1999InterposeGetAddrInfo = {
+    (const void *)r1999_getaddrinfo,
+    (const void *)getaddrinfo
+};
+
+/* ============== 2) NSURLSession 后台下载修复 ============== */
+
+/* macCatalyst 下 backgroundSessionConfigurationWithIdentifier: 不会正常回调 delegate，
+ * 导致游戏热更新卡在 629 KB 并报 Network is unreachable。改为返回 defaultSessionConfiguration。 */
+static void r1999_hook_background_session(void)
+{
+    if (!gConfig.fixBackgroundDownload) {
+        r1999_log("[r1999shell] NSURLSession 后台下载修复已关闭\n");
+        return;
+    }
+
+    Class cls = NSClassFromString(@"NSURLSessionConfiguration");
+    if (cls == Nil) {
+        r1999_log("[r1999shell] 找不到 NSURLSessionConfiguration，跳过下载修复\n");
+        return;
+    }
+
+    SEL bgSel = sel_registerName("backgroundSessionConfigurationWithIdentifier:");
+    Method m = class_getClassMethod(cls, bgSel);
+    if (m == NULL) {
+        r1999_log("[r1999shell] 找不到 backgroundSessionConfigurationWithIdentifier:\n");
+        return;
+    }
+
+    id block = ^id(id selfCls, NSString *identifier) {
+        (void)identifier;
+        return [NSURLSessionConfiguration defaultSessionConfiguration];
+    };
+    IMP replacement = imp_implementationWithBlock(block);
+    method_setImplementation(m, replacement);
+    r1999_log("[r1999shell] NSURLSession background -> default 修复已启用\n");
+}
+
+/* ====================== 3) 可选 CADisplayLink 帧率 hook ====================== */
+
 static void r1999_hook_displaylink(void)
 {
+    if (gConfig.fpsCap <= 0) {
+        r1999_log("[r1999shell] 帧率策略为默认，不干预 CADisplayLink\n");
+        return;
+    }
+
     Class cls = NSClassFromString(@"CADisplayLink");
     if (cls == Nil) {
         r1999_log("[r1999shell] CADisplayLink 不存在，跳过帧率 hook\n");
@@ -106,122 +306,359 @@ static void r1999_hook_displaylink(void)
     }
 
     IMP orig = method_getImplementation(m);
+    NSInteger cap = gConfig.fpsCap;
 
-    /* 注意：block 里不要再 method_getImplementation 递归取自己 */
-    id block = ^(id self, NSInteger fps) {
-        NSInteger clamped = fps;
-        if (clamped < 1) {
-            clamped = 1;
+    id block = ^(id selfObj, NSInteger fps) {
+        NSInteger target = fps;
+        if (target <= 0 || target > cap) {
+            target = cap;
         }
-        if (clamped > R1999_MAX_FPS) {
-            clamped = R1999_MAX_FPS;
-        }
-        SEL s = sel_registerName("setPreferredFramesPerSecond:");
-        ((void (*)(id, SEL, NSInteger))orig)(self, s, clamped);
+        ((void (*)(id, SEL, NSInteger))orig)(selfObj, sel, target);
     };
 
-    IMP replacement = imp_implementationWithBlock(block);
-    method_setImplementation(m, replacement);
-    r1999_log("[r1999shell] CADisplayLink 帧率上限 -> %ld\n", (long)R1999_MAX_FPS);
+    method_setImplementation(m, imp_implementationWithBlock(block));
+    r1999_log("[r1999shell] CADisplayLink 帧率上限 -> %ld\n", (long)cap);
 }
 
-/* =================== 2/3) UnityFramework 内存补丁 =================== */
+/* =================== 4) UnityFramework 动态扫描与内存补丁 =================== */
 
-/* 把 [addr, addr+len) 所在页改成 prot（必要时加 COPY 做私有映射） */
-static BOOL r1999_make_writable(uintptr_t addr, vm_prot_t prot)
+#define R1999_MAX_CODE_SECTIONS  16
+
+typedef struct {
+    uintptr_t start;
+    size_t size;
+    char name[17];
+} UnityCodeSection;
+
+typedef struct {
+    UnityCodeSection sections[R1999_MAX_CODE_SECTIONS];
+    size_t sectionCount;
+    uintptr_t imageBase;
+    intptr_t slide;
+    char uuidStr[40];
+} UnityImageInfo;
+
+static BOOL r1999_parse_unity_image(const struct mach_header_64 *hdr,
+                                    intptr_t slide,
+                                    UnityImageInfo *outInfo)
 {
-    vm_address_t page = (vm_address_t)(addr & ~(uintptr_t)0x3fff);
+    memset(outInfo, 0, sizeof(*outInfo));
+    outInfo->imageBase = (uintptr_t)hdr;
+    outInfo->slide = slide;
+
+    const uint8_t *cursor = (const uint8_t *)(hdr + 1);
+    for (uint32_t i = 0; i < hdr->ncmds; i++) {
+        const struct load_command *lc = (const struct load_command *)cursor;
+        if (lc->cmdsize == 0) {
+            break;
+        }
+        if (lc->cmd == LC_UUID && lc->cmdsize >= sizeof(struct uuid_command)) {
+            const struct uuid_command *uc = (const struct uuid_command *)lc;
+            snprintf(outInfo->uuidStr, sizeof(outInfo->uuidStr),
+                     "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X",
+                     uc->uuid[0], uc->uuid[1], uc->uuid[2], uc->uuid[3],
+                     uc->uuid[4], uc->uuid[5], uc->uuid[6], uc->uuid[7],
+                     uc->uuid[8], uc->uuid[9], uc->uuid[10], uc->uuid[11],
+                     uc->uuid[12], uc->uuid[13], uc->uuid[14], uc->uuid[15]);
+        } else if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(struct segment_command_64)) {
+            const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
+            if (strncmp(seg->segname, "__TEXT", 16) == 0) {
+                const struct section_64 *sects = (const struct section_64 *)(seg + 1);
+                for (uint32_t s = 0; s < seg->nsects; s++) {
+                    BOOL isExec = ((sects[s].flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS)) != 0) ||
+                                  strncmp(sects[s].sectname, "__text", 16) == 0 ||
+                                  strncmp(sects[s].sectname, "il2cpp", 16) == 0;
+                    if (!isExec || sects[s].size < 12) {
+                        continue;
+                    }
+                    if (outInfo->sectionCount >= R1999_MAX_CODE_SECTIONS) {
+                        break;
+                    }
+                    UnityCodeSection sec;
+                    memset(&sec, 0, sizeof(sec));
+                    sec.start = (uintptr_t)(sects[s].addr + (uint64_t)slide);
+                    sec.size = (size_t)sects[s].size;
+                    memcpy(sec.name, sects[s].sectname, 16);
+                    sec.name[16] = '\0';
+
+                    /* 优先将 il2cpp 置于首位，同时保留全部 __TEXT 可执行节 */
+                    if (strcmp(sec.name, "il2cpp") == 0 && outInfo->sectionCount > 0) {
+                        outInfo->sections[outInfo->sectionCount++] = outInfo->sections[0];
+                        outInfo->sections[0] = sec;
+                    } else {
+                        outInfo->sections[outInfo->sectionCount++] = sec;
+                    }
+                }
+            }
+        }
+        cursor += lc->cmdsize;
+    }
+    return outInfo->sectionCount > 0;
+}
+
+static BOOL r1999_match_threshold_seq(const uint32_t *w, BOOL exactW9, uint32_t *outRd)
+{
+    uint32_t w0 = w[0];
+    uint32_t w1 = w[1];
+    uint32_t w2 = w[2];
+
+    if (exactW9) {
+        if (w0 == 0x529AE149U &&
+            (w1 == 0x72A78469U || w1 == 0x72A7E809U) &&
+            w2 == 0xB9000909U) {
+            if (outRd != NULL) *outRd = 9;
+            return YES;
+        }
+        return NO;
+    }
+
+    if ((w0 & R1999_INSN_MOVZ_MASK) != R1999_INSN_MOVZ_D70A) {
+        return NO;
+    }
+    uint32_t rd = w0 & 0x1FU;
+    if ((w1 & R1999_INSN_MOVZ_MASK) != R1999_INSN_MOVK_ORIG &&
+        (w1 & R1999_INSN_MOVZ_MASK) != R1999_INSN_MOVK_PATCHED) {
+        return NO;
+    }
+    if ((w1 & 0x1FU) != rd) {
+        return NO;
+    }
+    if ((w2 & R1999_INSN_STR_MASK) != (R1999_INSN_STR_OFF8 | rd)) {
+        return NO;
+    }
+    if (outRd != NULL) *outRd = rd;
+    return YES;
+}
+
+/* 从阈值指令序列前两条指令 (ADRP Xn, page; LDR D0, [Xn, #off]) 精确解码 DesignWidth/Height 地址 */
+static uintptr_t r1999_decode_design_addr(uintptr_t seqAddr)
+{
+    const uint32_t *prev = (const uint32_t *)(seqAddr - 12);
+    uint32_t adrp = prev[0];
+    uint32_t ldr  = prev[1];
+
+    if ((adrp & 0x9F000000U) != 0x90000000U) {
+        return 0;
+    }
+    uint32_t rd = adrp & 0x1FU;
+    /* LDR Dt, [Xn, #imm12*8] : top 10 bits 1111110101 (0xFD400000), Rn = rd */
+    if ((ldr & 0xFFC003E0U) != (0xFD400000U | (rd << 5))) {
+        return 0;
+    }
+
+    uint64_t immlo = (adrp >> 29) & 0x3ULL;
+    uint64_t immhi = (adrp >> 5) & 0x7FFFFULL;
+    int64_t imm21 = (int64_t)((immhi << 2) | immlo);
+    if (imm21 & (1LL << 20)) {
+        imm21 |= ~((1LL << 21) - 1);
+    }
+
+    uintptr_t pcPage = (seqAddr - 12) & ~(uintptr_t)0xFFFULL;
+    uintptr_t targetPage = (uintptr_t)((int64_t)pcPage + (imm21 << 12));
+    uint64_t imm12 = (ldr >> 10) & 0xFFFULL;
+    return targetPage + (uintptr_t)(imm12 * 8ULL);
+}
+
+static BOOL r1999_protect_page(uintptr_t addr, vm_prot_t prot)
+{
+    vm_address_t page = (vm_address_t)(addr & R1999_PAGE_MASK);
     kern_return_t kr = vm_protect(mach_task_self(),
                                   page,
-                                  (vm_size_t)R1999_PATCH_REGION,
-                                  FALSE,          /* set_maximum = false */
+                                  R1999_PATCH_PAGE_SIZE,
+                                  FALSE,
                                   prot);
     if (kr != KERN_SUCCESS) {
-        r1999_log("[r1999shell] vm_protect(0x%lx) 失败 kr=%d\n",
-                  (unsigned long)page, (int)kr);
+        r1999_log("[r1999shell] vm_protect(0x%lx, 0x%x) 失败 kr=%d\n",
+                  (unsigned long)page, (unsigned int)prot, (int)kr);
         return NO;
     }
     return YES;
 }
 
-/* 返回值：1 = 本 image 的补丁全部生效；0 = 不是目标 / 补丁失败 */
-static int r1999_patch_unity_image(const struct mach_header_64 *hdr)
+static int r1999_patch_unity_image(const struct mach_header_64 *hdr, intptr_t slide)
 {
-    uintptr_t base = (uintptr_t)hdr;
-    int ok = 0;
+    UnityImageInfo info;
+    if (!r1999_parse_unity_image(hdr, slide, &info)) {
+        r1999_log("[r1999shell] 无法解析 UnityFramework __TEXT 可执行节\n");
+        return 0;
+    }
+    r1999_log("[r1999shell] UnityFramework UUID=%s 可执行节数=%zu\n",
+              info.uuidStr, info.sectionCount);
+    for (size_t s = 0; s < info.sectionCount; s++) {
+        r1999_log("[r1999shell]   __TEXT,%s = 0x%lx (+0x%lx, %zu B)\n",
+                  info.sections[s].name,
+                  (unsigned long)info.sections[s].start,
+                  (unsigned long)(info.sections[s].start - info.imageBase),
+                  info.sections[s].size);
+    }
 
-    /* --- 3.1 黑边阈值 --- */
-    uintptr_t thresh = base + (uintptr_t)R1999_OFF_THRESHOLD;
-    if (r1999_make_writable(thresh, R1999_PROT_RWX)) {
-        unsigned char *p = (unsigned char *)thresh;
-        if (memcmp(p, kThreshOrig, sizeof(kThreshOrig)) == 0) {
-            /* 等价于  movk w9,#0x3f40,lsl#16
-             * 前两条指令是 mov w9,#0xd70a / movk w9,#0x3c23，这里只改 movk 的立即数 */
-            memcpy(p, kThreshNew, sizeof(kThreshNew));
-            ok = 1;
-            r1999_log("[r1999shell] 黑边阈值 0.01f -> 0.7537f @ 0x%lx\n",
-                      (unsigned long)R1999_OFF_THRESHOLD);
-        } else if (memcmp(p, kThreshNew, sizeof(kThreshNew)) == 0) {
-            ok = 1; /* 已经是补过的（例如用 patch_r1999.py 预打过） */
-            r1999_log("[r1999shell] 黑边阈值已是 0.7537f，跳过\n");
-        } else {
-            r1999_log("[r1999shell] 阈值处字节不符：%02x%02x%02x%02x（版本可能已更新）\n",
-                      p[0], p[1], p[2], p[3]);
+    uintptr_t seqAddr = 0;
+    uintptr_t matchedSectionStart = 0;
+    uint32_t matchedRd = 9;
+
+    /* 快速路径：如果配置里缓存了同 UUID 的偏移且指令校验吻合，跳过全段扫描 */
+    if (gConfig.cachedThresholdOffset >= 4 &&
+        (gConfig.cachedThresholdOffset & 3ULL) == 0 &&
+        gConfig.cachedUnityUUID[0] != '\0' &&
+        strcmp(gConfig.cachedUnityUUID, info.uuidStr) == 0) {
+        uintptr_t cand = info.imageBase + (uintptr_t)(gConfig.cachedThresholdOffset - 4);
+        for (size_t s = 0; s < info.sectionCount; s++) {
+            const UnityCodeSection *sec = &info.sections[s];
+            if (cand >= sec->start && sec->size >= 12 &&
+                cand - sec->start <= sec->size - 12) {
+                if (r1999_match_threshold_seq((const uint32_t *)cand, NO, &matchedRd)) {
+                    seqAddr = cand;
+                    matchedSectionStart = sec->start;
+                    r1999_log("[r1999shell] 命中缓存偏移 (__TEXT,%s) @ +0x%llx\n",
+                              sec->name,
+                              (unsigned long long)gConfig.cachedThresholdOffset);
+                }
+                break;
+            }
         }
     }
 
-    /* --- 3.2 设计分辨率 --- */
-    uintptr_t design = base + (uintptr_t)R1999_OFF_DESIGN;
-    if (r1999_make_writable(design, R1999_PROT_RW)) {
-        float *f = (float *)design;
-        float dw = f[0];
-        float dh = f[1];
-        if (dw > R1999_DESIGN_MIN && dw < R1999_DESIGN_MAX) {
-            f[0] = R1999_DESIGN_W_DEFAULT;
-            f[1] = R1999_DESIGN_H_DEFAULT;
-            r1999_log("[r1999shell] 设计分辨率 %.1fx%.1f -> %.1fx%.1f\n",
-                      dw, dh, R1999_DESIGN_W_DEFAULT, R1999_DESIGN_H_DEFAULT);
+    /* 动态扫描路径：遍历全部 __TEXT 可执行节（il2cpp 优先）；先精确匹配 w9，若无命中则做寄存器无关兜底扫描 */
+    if (seqAddr == 0) {
+        for (int pass = 0; pass < 2 && seqAddr == 0; pass++) {
+            BOOL exact = (pass == 0);
+            int hits = 0;
+            uintptr_t lastHit = 0;
+            uintptr_t lastSecStart = 0;
+            const char *lastSecName = "";
+            uint32_t lastRd = 9;
+
+            for (size_t s = 0; s < info.sectionCount && hits <= 1; s++) {
+                const UnityCodeSection *sec = &info.sections[s];
+                const uint32_t *words = (const uint32_t *)sec->start;
+                size_t count = sec->size / 4;
+
+                for (size_t i = 0; i + 2 < count; i++) {
+                    uint32_t rd = 0;
+                    if (r1999_match_threshold_seq(&words[i], exact, &rd)) {
+                        hits++;
+                        lastHit = (uintptr_t)&words[i];
+                        lastSecStart = sec->start;
+                        lastSecName = sec->name;
+                        lastRd = rd;
+                        if (hits > 1) {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (hits == 1) {
+                seqAddr = lastHit;
+                matchedSectionStart = lastSecStart;
+                matchedRd = lastRd;
+                r1999_log("[r1999shell] 动态特征码唯一命中 (pass=%d, __TEXT,%s, rd=w%u) @ +0x%lx\n",
+                          pass, lastSecName, matchedRd,
+                          (unsigned long)(seqAddr + 4 - info.imageBase));
+            } else if (hits > 1) {
+                r1999_log("[r1999shell] 特征码命中多处 (%d)，为安全起见跳过写入\n", hits);
+                return 0;
+            }
+        }
+    }
+
+    if (seqAddr == 0) {
+        r1999_log("[r1999shell] 未找到 WHRateThreshold 特征码（游戏适配逻辑可能已重构）\n");
+        return 0;
+    }
+
+    int ok = 1;
+
+    /* --- 4.1 补丁 WHRateThreshold (0.01f -> 0.7537f) --- */
+    if (gConfig.removeLetterbox) {
+        uintptr_t threshAddr = seqAddr + 4;
+        uint32_t wantOrig = R1999_INSN_MOVK_ORIG | matchedRd;
+        uint32_t wantNew  = R1999_INSN_MOVK_PATCHED | matchedRd;
+        uint32_t cur = *(const uint32_t *)threshAddr;
+
+        if (cur == wantOrig) {
+            if (r1999_protect_page(threshAddr, R1999_PROT_RWX)) {
+                *(uint32_t *)threshAddr = wantNew;
+                sys_icache_invalidate((void *)threshAddr, sizeof(uint32_t));
+                r1999_protect_page(threshAddr, R1999_PROT_RX);
+                r1999_log("[r1999shell] 黑边阈值 0.01f -> 0.7537f @ +0x%lx\n",
+                          (unsigned long)(threshAddr - info.imageBase));
+            } else {
+                ok = 0;
+            }
+        } else if (cur == wantNew) {
+            r1999_log("[r1999shell] 黑边阈值已是 0.7537f，跳过\n");
         } else {
-            r1999_log("[r1999shell] 设计分辨率已是 %.1fx%.1f，跳过\n", dw, dh);
+            r1999_log("[r1999shell] 阈值指令异常: 0x%08x\n", cur);
+            ok = 0;
+        }
+    } else {
+        r1999_log("[r1999shell] 去黑边补丁已在配置中关闭\n");
+    }
+
+    /* --- 4.2 可选补丁 DesignWidth / DesignHeight --- */
+    if (gConfig.overrideDesignResolution) {
+        uintptr_t designAddr = 0;
+        if (matchedSectionStart != 0 && seqAddr >= matchedSectionStart + 12) {
+            designAddr = r1999_decode_design_addr(seqAddr);
+        }
+        if (designAddr == 0 && gConfig.cachedDesignOffset > 0 &&
+            strcmp(gConfig.cachedUnityUUID, info.uuidStr) == 0) {
+            designAddr = info.imageBase + (uintptr_t)gConfig.cachedDesignOffset;
+        }
+
+        if (designAddr != 0) {
+            float *f = (float *)designAddr;
+            float dw = f[0];
+            float dh = f[1];
+            if (dw > R1999_DESIGN_W_MIN && dw < R1999_DESIGN_W_MAX &&
+                dh > R1999_DESIGN_H_MIN && dh < R1999_DESIGN_H_MAX) {
+                if (r1999_protect_page(designAddr, R1999_PROT_RW)) {
+                    f[0] = gConfig.designWidth;
+                    f[1] = gConfig.designHeight;
+                    r1999_log("[r1999shell] 设计分辨率 %.0fx%.0f -> %.0fx%.0f @ +0x%lx\n",
+                              dw, dh, gConfig.designWidth, gConfig.designHeight,
+                              (unsigned long)(designAddr - info.imageBase));
+                }
+            } else {
+                r1999_log("[r1999shell] 设计分辨率当前值为 %.1fx%.1f，非默认 1920x1080，跳过改写\n",
+                          dw, dh);
+            }
+        } else {
+            r1999_log("[r1999shell] 未能解码 DesignWidth/DesignHeight 地址，保留原值\n");
         }
     }
 
     return ok;
 }
 
-/* 在已加载的 image 里找 UnityFramework（按路径名匹配，比按 image 序号稳） */
 static int r1999_patch_unityframework(void)
 {
     uint32_t count = _dyld_image_count();
     for (uint32_t i = 0; i < count; i++) {
         const char *name = _dyld_get_image_name(i);
-        if (name == NULL) {
-            continue;
-        }
-        if (strstr(name, "UnityFramework") == NULL) {
+        if (name == NULL || strstr(name, "UnityFramework") == NULL) {
             continue;
         }
         const struct mach_header *h = _dyld_get_image_header(i);
-        if (h == NULL) {
+        if (h == NULL || h->magic != MH_MAGIC_64) {
             continue;
         }
+        intptr_t slide = _dyld_get_image_vmaddr_slide(i);
         r1999_log("[r1999shell] 命中 image: %s\n", name);
-        return r1999_patch_unity_image((const struct mach_header_64 *)h);
+        return r1999_patch_unity_image((const struct mach_header_64 *)h, slide);
     }
-    r1999_log("[r1999shell] 未找到已加载的 UnityFramework（跳过内存补丁）\n");
+    r1999_log("[r1999shell] 未找到已加载的 UnityFramework（将在 load 后再尝试）\n");
     return 0;
 }
 
-/* ======================== 4) PlayTools 兜底 ======================== */
+/* ======================== 5) PlayTools 兜底 ======================== */
 
-/* 正常情况下 PlayTools 由 LC_LOAD_WEAK_DYLIB + @rpath 自动加载（build.sh 里链的）。
- * 这里做兜底：万一启动环境没带上 rpath（比如从 Finder 直接双击、或换机器），
- * 手动 dlopen 一次，保证鼠标点击/键盘映射有效。
- *   —— 忘记链 PlayTools 的典型症状：游戏能进，但鼠标点哪儿都没反应。 */
 static void r1999_ensure_playtools(void)
 {
     if (objc_getClass("PlayLoader") != NULL) {
-        return; /* 已加载 */
+        r1999_log("[r1999shell] PlayTools 已通过弱链加载\n");
+        return;
     }
 
     NSMutableArray<NSString *> *cands = [NSMutableArray array];
@@ -235,24 +672,22 @@ static void r1999_ensure_playtools(void)
         [cands addObject:[bundlePath stringByAppendingString:
                             @"/Frameworks/PlayTools.framework/PlayTools"]];
     }
-    [cands addObject:@"/usr/local/lib/PlayTools.framework/PlayTools"];
+    [cands addObject:@"/Applications/PlayCover.app/Contents/Frameworks/PlayTools.framework/PlayTools"];
     [cands addObject:@"/Library/Frameworks/PlayTools.framework/PlayTools"];
+    [cands addObject:@"/usr/local/lib/PlayTools.framework/PlayTools"];
 
     for (NSString *path in cands) {
         if (dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL) != NULL) {
-            r1999_log("[r1999shell] PlayTools 兜底加载: %s\n", path.fileSystemRepresentation);
+            r1999_log("[r1999shell] PlayTools 兜底加载成功: %s\n", path.fileSystemRepresentation);
             return;
         }
     }
-    r1999_log("[r1999shell] PlayTools 未加载（鼠标点击可能无效），尝试路径:\n");
-    for (NSString *path in cands) {
-        r1999_log("             %s\n", path.fileSystemRepresentation);
-    }
+    r1999_log("[r1999shell] 警告: PlayTools 未加载（鼠标点击可能无效）\n");
 }
 
-/* ======================== 5) 拉起 UnityFramework ======================== */
+/* ======================== 6) 拉起 UnityFramework ======================== */
 
-static int r1999_run_unity(int argc, char **argv)
+static int r1999_run_unity(int argc, char **argv, BOOL alreadyPatched)
 {
     NSString *fwPath = [[[NSBundle mainBundle] bundlePath]
                         stringByAppendingString:kUnityFrameworkDirName];
@@ -273,6 +708,12 @@ static int r1999_run_unity(int argc, char **argv)
         }
     }
 
+    /* 如果前面启动时 UnityFramework 尚未映射，load 之后立刻补打内存补丁 */
+    if (!alreadyPatched) {
+        int patched = r1999_patch_unityframework();
+        r1999_log("[r1999shell] 延迟 patch=%d\n", patched);
+    }
+
     Class unityClass = fw.principalClass;
     if (unityClass == Nil) {
         unityClass = NSClassFromString(@"UnityFramework");
@@ -289,8 +730,6 @@ static int r1999_run_unity(int argc, char **argv)
         return 12;
     }
 
-    /* 原壳逻辑：appController 还没建出来时先 setExecuteHeader:
-     * 传 _mh_execute_header（本壳自己的 header），Unity 用它拿 bundle 信息。 */
     id appController = ((id (*)(id, SEL))objc_msgSend)(instance,
                                                      sel_registerName("appController"));
     if (appController == nil) {
@@ -300,7 +739,7 @@ static int r1999_run_unity(int argc, char **argv)
             (const struct mach_header *)&_mh_execute_header);
     }
 
-    /* 注意：这里刻意不调 setDataBundleId: —— 见文件头说明。 */
+    r1999_log("[r1999shell] 移交控制权给 UnityFramework\n");
     ((void (*)(id, SEL, int, char **))objc_msgSend)(
         instance,
         sel_registerName("runUIApplicationMainWithArgc:argv:"),
@@ -312,26 +751,28 @@ static int r1999_run_unity(int argc, char **argv)
 
 /* ================================ main ================================ */
 
-/* entry.s 里的 _main 直接 b 到这里 */
 int r1999_main(int argc, char **argv, char **envp, char **apple)
 {
     (void)envp;
     (void)apple;
 
     @autoreleasepool {
-        /* 顺序很重要：
-         *   1. PlayTools 先就位（触摸/鼠标映射要赶在 Unity 建窗口前）
-         *   2. CADisplayLink hook 要赶在 Unity 创建 display link 之前
-         *   3. 内存补丁要在 il2cpp 初始化 ScreenAdaption 的 cctor 之前
-         *      （UnityFramework 作为依赖 dylib 已在 main 之前映射好，其
-         *        cctor 尚未执行，此时改 .text 常量一定命中） */
+        r1999_log_open();
+        r1999_log("[r1999shell] === 启动 v2.0 ===\n");
+
+        r1999_load_config();
         r1999_ensure_playtools();
+        r1999_hook_background_session();
         r1999_hook_displaylink();
 
         int patched = r1999_patch_unityframework();
-        r1999_log("[r1999shell] patch=%d\n", patched);
+        r1999_log("[r1999shell] 预扫描 patch=%d\n", patched);
 
-        int rc = r1999_run_unity(argc, argv);
+        int rc = r1999_run_unity(argc, argv, patched != 0);
+        if (gLogFile != NULL) {
+            fclose(gLogFile);
+            gLogFile = NULL;
+        }
         return rc;
     }
 }

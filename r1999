@@ -1,9 +1,49 @@
 #!/bin/bash
 set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
-app="${PC_APP:-${PLAYCOVER_HOME:-$HOME/Library/Containers/io.playcover.PlayCover}/Applications/${BUNDLE_ID:-com.bluepoch.m.reverse1999}.app}"
+bundle_id="${BUNDLE_ID:-com.bluepoch.m.reverse1999}"
+playcover_home="${PLAYCOVER_HOME:-$HOME/Library/Containers/io.playcover.PlayCover}"
+app="${PC_APP:-${playcover_home}/Applications/${bundle_id}.app}"
+gui_app="${root}/dist/R1999 Mac 助手.app"
+
+usage() {
+    cat <<'EOF'
+用法: ./r1999 <命令>
+
+  app | ui [--rebuild]          打开「R1999 Mac 助手」原生图形应用（若尚未构建则自动打包）
+  deploy                        编译 v2.0 启动壳、动态校验并原子部署到 PlayCover
+  install                       在 /Applications 建立指向 PlayCover 游戏的 Finder 入口
+  uninstall                     仅移除 /Applications 下的 Finder 入口
+  start                         启动 PlayCover 中的游戏
+  update                        快进拉取当前 Git 分支并重新部署
+  verify                        检查组件、动态特征码、PlayTools 与签名
+  scan [路径]                   只读扫描游戏包与动态特征码偏移（自动发现 /Applications/1999.app）
+  controls {native|mapped|status}
+                                切换 PlayCover 原生键鼠模式 / 键位映射模式（缺失设置文件时自动初始化）
+EOF
+}
+
 case "${1:-help}" in
-    deploy) exec "$root/build.sh" --all ;;
+    app|ui)
+        rebuild=0
+        if [[ "${2:-}" == "--rebuild" ]]; then
+            rebuild=1
+        fi
+        if [[ "$rebuild" -eq 1 || ! -d "$gui_app" ]]; then
+            packager="$root/scripts/package-app.sh"
+            [[ -x "$packager" || -f "$packager" ]] || {
+                echo "未找到打包脚本：$packager" >&2
+                exit 1
+            }
+            echo "==> 正在构建「R1999 Mac 助手.app」..."
+            bash "$packager"
+        fi
+        echo "==> 正在打开 ${gui_app}"
+        exec open "$gui_app"
+        ;;
+    deploy)
+        exec "$root/build.sh" --all
+        ;;
     install|uninstall)
         directory="${APPLICATIONS_DIR:-/Applications}"
         shortcut="$directory/重返未来：1999（PlayCover）.app"
@@ -34,23 +74,106 @@ case "${1:-help}" in
         python3 -c 'import os, sys; os.symlink(sys.argv[1], sys.argv[2])' "$target" "$shortcut"
         echo "可以从 Finder 双击启动：$shortcut"
         ;;
-    start) [[ -d "$app" ]] || { echo "请先用 PlayCover 导入游戏" >&2; exit 1; }
-           exec open "$app" ;;
-    update) git -C "$root" pull --ff-only
-            exec "$root/build.sh" --all ;;
-    controls)
-        settings="${PLAYCOVER_HOME:-$HOME/Library/Containers/io.playcover.PlayCover}/App Settings/${BUNDLE_ID:-com.bluepoch.m.reverse1999}.plist"
-        [[ -f "$settings" ]] || { echo "请先在 PlayCover 保存一次游戏设置" >&2; exit 1; }
-        case "${2:-status}" in
-            native) enabled=false ;;
-            mapped) enabled=true ;;
-            status) exec plutil -extract keymapping raw "$settings" ;;
-            *) echo "用法: ./r1999 controls {native|mapped|status}" >&2; exit 2 ;;
-        esac
-        plutil -replace keymapping -bool "$enabled" "$settings"
-        echo "按键映射已设为 ${enabled}，完全退出游戏后重新启动生效。"
+    start)
+        [[ -d "$app" ]] || { echo "请先用 PlayCover 导入游戏" >&2; exit 1; }
+        exec open "$app"
         ;;
-    verify) exec "$root/build.sh" --verify ;;
-    -h|--help|help) echo "用法: ./r1999 {deploy|install|uninstall|start|update|verify|controls {native|mapped|status}}" ;;
-    *) echo "未知命令: $1" >&2; exit 2 ;;
+    update)
+        git -C "$root" pull --ff-only
+        exec "$root/build.sh" --all
+        ;;
+    controls)
+        settings="${playcover_home}/App Settings/${bundle_id}.plist"
+        mode="${2:-status}"
+        python3 - "$settings" "$mode" <<'PY'
+import os
+import plistlib
+import sys
+from pathlib import Path
+
+settings_path = Path(sys.argv[1])
+mode = sys.argv[2]
+
+if mode not in ("native", "mapped", "status"):
+    print("用法: ./r1999 controls {native|mapped|status}", file=sys.stderr)
+    sys.exit(2)
+
+DEFAULTS = {
+    "keymapping": False,
+    "noKMOnInput": True,
+    "enableScrollWheel": True,
+    "hideTitleBar": False,
+    "iosDeviceModel": "iPad13,8",
+    "windowWidth": 1920,
+    "windowHeight": 1080,
+    "aspectRatio": 1,
+    "resolution": 2,
+    "sensitivity": 50.0,
+    "mouseMapping": True,
+    "disableTimeout": False,
+    "metalHUD": False,
+    "bypass": False,
+    "playChain": True,
+    "playChainDebugging": False,
+    "inverseScreenValues": False,
+    "checkMicPermission": False,
+    "customScaler": 2.0,
+}
+
+if mode == "status":
+    if not settings_path.is_file():
+        print("未初始化（尚无 PlayCover 设置文件，运行 ./r1999 controls native 可自动创建）")
+        sys.exit(0)
+    with settings_path.open("rb") as fh:
+        data = plistlib.load(fh)
+    km = bool(data.get("keymapping", True))
+    print("mapped (keymapping=true)" if km else "native (keymapping=false)")
+    sys.exit(0)
+
+existed = settings_path.is_file()
+if existed:
+    with settings_path.open("rb") as fh:
+        data = plistlib.load(fh)
+    if not isinstance(data, dict):
+        data = dict(DEFAULTS)
+else:
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    data = dict(DEFAULTS)
+
+if mode == "native":
+    data["keymapping"] = False
+    data["noKMOnInput"] = True
+    data["enableScrollWheel"] = True
+else:
+    data["keymapping"] = True
+
+tmp = settings_path.with_suffix(".plist.tmp")
+with tmp.open("wb") as fh:
+    plistlib.dump(data, fh, fmt=plistlib.FMT_XML, sort_keys=False)
+os.replace(tmp, settings_path)
+
+prefix = "已初始化并写入 PlayCover 设置" if not existed else "已更新 PlayCover 设置"
+desc = "原生键鼠模式（keymapping=false）" if mode == "native" else "PlayCover 键位映射模式（keymapping=true）"
+print(f"{prefix}：{desc}。完全退出游戏后重新启动生效。")
+PY
+        ;;
+    verify)
+        exec "$root/build.sh" --verify
+        ;;
+    scan)
+        shift
+        if [[ $# -gt 0 ]]; then
+            exec python3 "$root/extract.py" --app "$1"
+        else
+            exec python3 "$root/extract.py"
+        fi
+        ;;
+    -h|--help|help)
+        usage
+        ;;
+    *)
+        echo "未知命令: $1" >&2
+        usage >&2
+        exit 2
+        ;;
 esac

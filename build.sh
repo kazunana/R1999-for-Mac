@@ -1,19 +1,18 @@
 #!/bin/bash
 #
-# build.sh —— 一键编译自定义启动壳，部署进 PlayCover 的 app 目录并重签
+# build.sh —— 一键编译自定义启动壳 v2.0，部署进 PlayCover 的 app 目录并重签
 #
 #   用法:
-#     ./build.sh                 # 编译 + 部署 + 重签（默认动作）
+#     ./build.sh                 # 编译 + 部署 + 重签 + 自检（默认动作）
 #     ./build.sh --build-only    # 只编译到 build/，不动 PlayCover 里的东西
 #     ./build.sh --deploy-only   # 跳过编译，把 build/1999 部署过去
-#     ./build.sh --verify        # 只做自检（结构 / 偏移 / 签名）
+#     ./build.sh --verify        # 只做自检（结构 / 动态特征码 / 签名）
 #
 #   前置:
 #     - Xcode Command Line Tools（clang / codesign / otool）
-#     - PlayCover 3.1.0 已导入本 App（见 README「路线 A」第 1~2 步）
-#     - PlayTools.framework 已装到 ~/Library/Frameworks（PlayCover 首次启动会放）
+#     - PlayCover 3.x 已安装（PlayTools.framework 自动从常见路径探测）
 #
-#   原件只读：本脚本永远不写 /Applications/重返未来：1999.app
+#   原件只读：本脚本永远不修改 Mac App Store 原版游戏包。
 #
 
 set -euo pipefail
@@ -21,28 +20,21 @@ set -euo pipefail
 # ============================== 可调变量 ==============================
 
 BUNDLE_ID="${BUNDLE_ID:-com.bluepoch.m.reverse1999}"
-APP_NAME="${APP_NAME:-重返未来：1999}"
 
-# 只读参照原件（仅用来对比/查偏移，脚本不写入）
-ORIG_APP="${ORIG_APP:-/Applications/${APP_NAME}.app}"
-ORIG_EXEC="${ORIG_EXEC:-${ORIG_APP}/Wrapper/1999.app/1999}"
-
-# PlayCover 3.1.0 安装后的 app 落地目录（PlayCover 会把 iOS 壳结构拍平到这里）
+# PlayCover 3.x 安装后的 app 落地目录（PlayCover 会把 iOS 壳结构拍平到这里）
 PLAYCOVER_HOME="${PLAYCOVER_HOME:-${HOME}/Library/Containers/io.playcover.PlayCover}"
 PC_APP="${PC_APP:-${PLAYCOVER_HOME}/Applications/${BUNDLE_ID}.app}"
-
-# PlayTools 所在位置（build.sh 会链弱依赖，运行时靠 rpath 找）
-PLAYTOOLS_FW_DIR="${PLAYTOOLS_FW_DIR:-${HOME}/Library/Frameworks}"
 
 # macCatalyst 编译目标：必须带 -macabi，否则出来的是 iOS 二进制，macOS 上跑不了
 TARGET_TRIPLE="${TARGET_TRIPLE:-arm64-apple-ios18.0-macabi}"
 
-# 产物
-BUILD_DIR="${BUILD_DIR:-$(cd "$(dirname "$0")" && pwd)/build}"
-OUT_EXEC="${OUT_EXEC:-${BUILD_DIR}/1999}"
+SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
+ENTRY_S="${SRC_DIR}/shell/entry.s"
+SHELL_M="${SRC_DIR}/shell/shell.m"
 
-# 备份后缀
-BAK_SUFFIX=".bak.$(date +%Y%m%d-%H%M%S)"
+# 产物
+BUILD_DIR="${BUILD_DIR:-${SRC_DIR}/build}"
+OUT_EXEC="${OUT_EXEC:-${BUILD_DIR}/1999}"
 
 # ============================== 小工具 ==============================
 
@@ -53,15 +45,46 @@ die()  { printf "%s[x]%s %s\n" "$c_red" "$c_rst" "$*" >&2; exit 1; }
 
 need_file() { [ -e "$1" ] || die "缺少: $1"; }
 
-SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
-ENTRY_S="${SRC_DIR}/shell/entry.s"
-SHELL_M="${SRC_DIR}/shell/shell.m"
+find_playtools_dir() {
+    local candidates=()
+    if [ -n "${PLAYTOOLS_FW_DIR:-}" ]; then
+        candidates+=("${PLAYTOOLS_FW_DIR}")
+    fi
+    candidates+=(
+        "${HOME}/Library/Frameworks"
+        "/Applications/PlayCover.app/Contents/Frameworks"
+        "${HOME}/Applications/PlayCover.app/Contents/Frameworks"
+    )
+    local dir
+    for dir in "${candidates[@]}"; do
+        if [ -d "${dir}/PlayTools.framework" ]; then
+            printf '%s\n' "$dir"
+            return 0
+        fi
+    done
+    return 1
+}
 
-# UnityFramework 关键偏移（用于自检，和 shell.m 里的宏保持一致）
-OFF_THRESHOLD=0x54daafc
-OFF_DESIGN=0x6e07a30
-THRESH_ORIG="6984a772"
-THRESH_NEW="09e8a772"
+find_orig_app() {
+    if [ -n "${ORIG_APP:-}" ] && [ -d "${ORIG_APP}" ]; then
+        printf '%s\n' "${ORIG_APP}"
+        return 0
+    fi
+    local discovered
+    discovered=$(python3 -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from locate_offset import discover_game_app
+p = discover_game_app(bundle_id=sys.argv[2], include_playcover=False)
+if p:
+    print(p)
+' "$SRC_DIR" "$BUNDLE_ID" 2>/dev/null || true)
+    if [ -n "$discovered" ] && [ -d "$discovered" ]; then
+        printf '%s\n' "$discovered"
+        return 0
+    fi
+    return 1
+}
 
 # ============================== 编译 ==============================
 
@@ -73,28 +96,31 @@ do_build() {
     mkdir -p "$BUILD_DIR"
     say "编译目标: ${TARGET_TRIPLE}"
 
-    # 1) 汇编入口（含 0x1200 padding，别动）
+    # 1) 汇编入口（含 0x1200 padding，避免 PlayCover 注入路径覆写代码）
     clang -c "$ENTRY_S" -o "${BUILD_DIR}/entry.o" -target "$TARGET_TRIPLE"
     say "entry.o  ✅"
 
-    # 2) 壳本体
+    # 2) 壳本体 (v2.0: 动态特征码扫描 + 运行时配置驱动)
     clang -c "$SHELL_M" -o "${BUILD_DIR}/shell.o" \
         -target "$TARGET_TRIPLE" \
         -fobjc-arc -fblocks -O2 -Wall -Wno-unused-parameter
     say "shell.o  ✅"
 
-    # 3) 链接
-    #    -weak_framework PlayTools : 少了它游戏能起但鼠标点不动
-    #    -rpath ~/Library/Frameworks: 让 @rpath/PlayTools.framework/PlayTools 解析得到
-    local pt_args=()
-    if [ -d "${PLAYTOOLS_FW_DIR}/PlayTools.framework" ]; then
-        pt_args=(
-            -F "${PLAYTOOLS_FW_DIR}"
-            -Wl,-weak_framework,PlayTools
-            -Wl,-rpath,"${PLAYTOOLS_FW_DIR}"
-        )
-    else
-        die "没找到 ${PLAYTOOLS_FW_DIR}/PlayTools.framework —— 先跑一次 PlayCover 让它落盘，"
+    # 3) 链接（自动在常见目录查找 PlayTools.framework）
+    local pt_dir
+    if ! pt_dir="$(find_playtools_dir)"; then
+        die "没找到 PlayTools.framework（已检查 ~/Library/Frameworks、/Applications/PlayCover.app/Contents/Frameworks、~/Applications/PlayCover.app/Contents/Frameworks）—— 请先安装并打开一次 PlayCover"
+    fi
+    export PLAYTOOLS_FW_DIR="$pt_dir"
+    say "PlayTools: ${pt_dir}/PlayTools.framework"
+
+    local pt_args=(
+        -F "${pt_dir}"
+        -Wl,-weak_framework,PlayTools
+        -Wl,-rpath,"${HOME}/Library/Frameworks"
+    )
+    if [ "${pt_dir}" != "${HOME}/Library/Frameworks" ]; then
+        pt_args+=(-Wl,-rpath,"${pt_dir}")
     fi
 
     clang "${BUILD_DIR}/entry.o" "${BUILD_DIR}/shell.o" -o "$OUT_EXEC" \
@@ -112,6 +138,9 @@ do_build() {
     local entryoff
     entryoff=$(otool -l "$OUT_EXEC" | awk '/LC_MAIN/{f=1} f&&/entryoff/{print $2; f=0}')
     printf "    LC_MAIN entryoff = %s (0x%x)\n" "$entryoff" "$((entryoff))"
+    if [ "$((entryoff))" -lt $((0x1200)) ]; then
+        die "entryoff 小于 0x1200，可能被 PlayCover 注入字符串覆写"
+    fi
     printf "    _main 反汇编: "; otool -tvV "$OUT_EXEC" | awk '/^_main:/{getline; print}'
     printf "    体积: "; ls -l "$OUT_EXEC" | awk '{print $5" 字节"}'
 
@@ -127,6 +156,10 @@ do_deploy() {
     [ -d "$PC_APP" ] || die "PlayCover app 目录不存在: ${PC_APP}（先用 PlayCover 导入 IPA）"
     need_file "$OUT_EXEC"
 
+    local pt_dir
+    if pt_dir="$(find_playtools_dir)"; then
+        export PLAYTOOLS_FW_DIR="$pt_dir"
+    fi
     python3 "${SRC_DIR}/deploy.py" "$PC_APP" "$OUT_EXEC" "$BUNDLE_ID"
 }
 
@@ -134,28 +167,40 @@ do_deploy() {
 
 do_verify() {
     say "原件（只读参照）"
-    if [ -f "$ORIG_EXEC" ]; then
-        printf "    体积 %s 字节 （cryptid=1 FairPlay 壳，正常）\n" "$(stat -f%z "$ORIG_EXEC")"
+    local orig_app
+    if orig_app="$(find_orig_app)"; then
+        local orig_bundle="${orig_app}/Wrapper/1999.app"
+        local orig_exec="${orig_bundle}/1999"
+        if [ -f "$orig_exec" ]; then
+            local ver bld
+            ver=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "${orig_bundle}/Info.plist" 2>/dev/null || echo "?")
+            bld=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "${orig_bundle}/Info.plist" 2>/dev/null || echo "?")
+            printf "    路径 %s  版本 %s (build %s)  引导壳 %s 字节\n" \
+                "$orig_app" "$ver" "$bld" "$(stat -f%z "$orig_exec")"
+        else
+            printf "    路径 %s\n" "$orig_app"
+        fi
     else
-        warn "原件不在 ${ORIG_EXEC}"
+        warn "本机未找到 App Store 原版参照（跳过只读对比）"
     fi
 
     need_file "$PC_APP/Info.plist"
     local uf="${PC_APP}/Frameworks/UnityFramework.framework/UnityFramework"
     if [ -f "$uf" ]; then
-        say "PlayCover 包里的 UnityFramework"
+        say "PlayCover 包里的 UnityFramework（动态特征码扫描）"
         printf "    flags  : "; otool -hv "$uf" | awk 'NR==4{for(i=7;i<=NF;i++) printf "%s ", $i; print ""}'
-        printf "    阈值处字节 (@%s): " "$OFF_THRESHOLD"
-        xxd -s $((OFF_THRESHOLD)) -l 4 -p "$uf"
-        printf "      说明: %s = 原版 0.01f；%s = 已改 0.7537f（壳在运行时改，磁盘上应保持原版）\n" \
-               "$THRESH_ORIG" "$THRESH_NEW"
-        printf "    设计分辨率 (@%s): " "$OFF_DESIGN"
-        xxd -s $((OFF_DESIGN)) -l 8 "$uf" | awk '{print $2" "$3}'
+        python3 "${SRC_DIR}/locate_offset.py" "$uf" | sed 's/^/    /'
     else
         die "找不到 ${uf}"
     fi
 
-    need_file "${PLAYTOOLS_FW_DIR}/PlayTools.framework/PlayTools"
+    local pt_dir
+    if pt_dir="$(find_playtools_dir)"; then
+        say "PlayTools: ${pt_dir}/PlayTools.framework/PlayTools ✅"
+    else
+        die "找不到 PlayTools.framework"
+    fi
+
     need_file "${PC_APP}/PlugIns/AKInterface.bundle/Contents/MacOS/AKInterface"
     say "已部署的壳"
     local exec_name
@@ -172,6 +217,14 @@ do_verify() {
         printf "    %-38s = %s\n" "$k" \
             "$(/usr/libexec/PlistBuddy -c "Print :$k" "${PC_APP}/Info.plist" 2>/dev/null || echo '(缺失)')"
     done
+
+    local cfg="${HOME}/Library/Application Support/R1999Mac/config.plist"
+    if [ -f "$cfg" ]; then
+        say "运行时配置 (${cfg})"
+        plutil -p "$cfg" | sed 's/^/    /'
+    else
+        say "运行时配置: 使用默认策略（未创建 ${cfg}，可在 R1999 Mac 助手中可视化调整）"
+    fi
 }
 
 # ============================== 入口 ==============================
@@ -182,7 +235,7 @@ case "${1:-}" in
     --deploy-only) MODE="deploy" ;;
     --verify)      MODE="verify" ;;
     ""|--all)      MODE="all" ;;
-    -h|--help)     sed -n '2,30p' "$0"; exit 0 ;;
+    -h|--help)     sed -n '2,24p' "$0"; exit 0 ;;
     *)             die "未知参数: $1（用 --help）" ;;
 esac
 

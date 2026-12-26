@@ -4,61 +4,109 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>重返未来：1999 · Mac 安装手册</title>
 <style>
-:root{--ink:#1c3029;--green:#285743;--paper:#f6f4ec;--line:#cfcec1;--soft:#e7ecdf;--mono:"SFMono-Regular",Menlo,monospace;color-scheme:light}
+:root{--ink:#1c3029;--green:#285743;--gold:#bd9a60;--paper:#f6f4ec;--line:#cfcec1;--soft:#e7ecdf;--mono:"SFMono-Regular",Menlo,monospace;color-scheme:light}
 *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.75 "PingFang SC","Hiragino Sans GB",sans-serif}a{color:var(--green);text-underline-offset:4px}a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid #cf8735;outline-offset:4px}
-header{background:#183a30;color:#faf5df;padding:clamp(32px,6vw,82px) max(6vw,calc((100vw - 1050px)/2));border-bottom:5px solid #bd9a60}header p{color:#d2dfcd;margin:.4em 0}h1,h2,h3{line-height:1.35}h1,h2{font-family:"Songti SC","STSong",serif}h1{font-size:clamp(32px,6vw,68px);margin:.12em 0 .18em}header small{font:600 13px/1.4 var(--mono);letter-spacing:.12em;color:#ded2a9}
-.layout{max-width:1100px;padding:32px 24px 80px;margin:auto;display:grid;grid-template-columns:178px minmax(0,1fr);gap:clamp(20px,5vw,72px)}nav{position:sticky;top:24px;align-self:start;display:grid;border-top:2px solid var(--green)}nav a{padding:9px 4px;border-bottom:1px solid var(--line);text-decoration:none}nav a:hover{background:var(--soft)}section{padding:16px 0 27px;border-bottom:1px solid var(--line);scroll-margin-top:12px}h2{font-size:clamp(26px,3vw,36px);margin:0 0 14px}h3{font-size:18px;margin:20px 0 6px}p{margin:8px 0}ol,ul{padding-left:1.55em}li{margin:.5em 0}strong{color:#174a35}.note{background:var(--soft);padding:13px 17px;border-left:3px solid #617d56;margin:14px 0}.command{display:flex;align-items:flex-start;gap:10px;background:#20372f;border-radius:6px;margin:10px 0;color:#fff}.command pre{margin:0;flex:1;white-space:pre-wrap;overflow-wrap:anywhere;color:inherit;padding:13px 15px}.command button{display:none;font:inherit;font-size:12px;color:#fff;background:transparent;border:1px solid #84998d;border-radius:4px;padding:3px 8px;margin:9px;cursor:pointer}.js .command button{display:block}code,pre{font-family:var(--mono);font-size:.88em}p code,li code{overflow-wrap:anywhere;background:#e8e7dd;padding:2px 4px;border-radius:3px}details{border-top:1px solid var(--line);padding:9px 0}summary{cursor:pointer;font-weight:600}footer{font-size:14px;color:#516457;margin-top:18px}
+header{background:#183a30;color:#faf5df;padding:clamp(32px,6vw,82px) max(6vw,calc((100vw - 1050px)/2));border-bottom:5px solid var(--gold)}header p{color:#d2dfcd;margin:.4em 0}h1,h2,h3{line-height:1.35}h1,h2{font-family:"Songti SC","STSong",serif}h1{font-size:clamp(32px,6vw,64px);margin:.12em 0 .18em}header small{font:600 13px/1.4 var(--mono);letter-spacing:.12em;color:#ded2a9}
+.layout{max-width:1100px;padding:32px 24px 80px;margin:auto;display:grid;grid-template-columns:188px minmax(0,1fr);gap:clamp(20px,5vw,72px)}nav{position:sticky;top:24px;align-self:start;display:grid;border-top:2px solid var(--green)}nav a{padding:9px 4px;border-bottom:1px solid var(--line);text-decoration:none}nav a:hover{background:var(--soft)}section{padding:16px 0 27px;border-bottom:1px solid var(--line);scroll-margin-top:12px}h2{font-size:clamp(26px,3vw,36px);margin:0 0 14px}h3{font-size:18px;margin:20px 0 6px}p{margin:8px 0}ol,ul{padding-left:1.55em}li{margin:.5em 0}strong{color:#174a35}.note{background:var(--soft);padding:13px 17px;border-left:3px solid #617d56;margin:14px 0}.highlight{background:#f1ead4;padding:15px 18px;border:1px solid var(--gold);border-left:4px solid var(--gold);border-radius:4px;margin:14px 0}.command{display:flex;align-items:flex-start;gap:10px;background:#20372f;border-radius:6px;margin:10px 0;color:#fff}.command pre{margin:0;flex:1;white-space:pre-wrap;overflow-wrap:anywhere;color:inherit;padding:13px 15px}.command button{display:none;font:inherit;font-size:12px;color:#fff;background:transparent;border:1px solid #84998d;border-radius:4px;padding:3px 8px;margin:9px;cursor:pointer}.js .command button{display:block}code,pre{font-family:var(--mono);font-size:.88em}p code,li code{overflow-wrap:anywhere;background:#e8e7dd;padding:2px 4px;border-radius:3px}details{border-top:1px solid var(--line);padding:9px 0}summary{cursor:pointer;font-weight:600}footer{font-size:14px;color:#516457;margin-top:18px}
 @media(max-width:720px){.layout{display:block;padding:16px 19px 48px}nav{position:static;display:flex;gap:4px 13px;flex-wrap:wrap;margin-bottom:14px}nav a{font-size:14px}header{padding:30px 20px}section{padding-top:20px}}@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}@media print{nav,.command button{display:none!important}.layout{display:block}header{padding:12px;color:#111;background:white}header p,header small{color:#333}.command{background:#eee;color:#111}}
 </style>
 </head>
 <body>
-<header><small>REVERSE: 1999 &nbsp; / &nbsp; macOS</small><h1>Mac 安装手册</h1><p>从一台没有 PlayCover 的 Mac，到在「应用程序」里双击《重返未来：1999》。</p></header>
+<header><small>REVERSE: 1999 &nbsp; / &nbsp; MAC SUITCASE</small><h1>Mac 安装手册</h1><p>使用原生「R1999 Mac 助手」或命令行工具，在 Apple Silicon Mac 上以可自由缩放的无黑边窗口畅玩《重返未来：1999》。</p></header>
 <div class="layout"><nav aria-label="手册目录">
-<a href="#prepare">开始前</a><a href="#tools">安装工具</a><a href="#import">导入游戏</a><a href="#launch">部署与启动</a><a href="#use">登录与更新</a><a href="#remove">彻底卸载</a>
+<a href="#prepare">开始前</a><a href="#tools">安装前置工具</a><a href="#gui">原生图形助手（推荐）</a><a href="#cli">命令行 / 终端向导</a><a href="#settings">画面、输入与更新</a><a href="#remove">安全卸载</a>
 </nav><main>
+
 <section id="prepare"><h2>开始前</h2>
-<p>打开苹果菜单  →「关于本机」，确认芯片是 Apple M 系列。项目的实测组合是 <strong>macOS 26.x、PlayCover 3.1.0、国服 4.0.0（build 210）</strong>。首次进入游戏可能还要下载约 22 GB 资源，制作导入包也需要临时磁盘空间。</p>
-<div class="note"><strong>已经 clone 好了？</strong> 保留这个仓库文件夹。后面提到的 <code>安装.command</code> 就在本页旁边，回到 Finder 双击即可。第一次装从下一节开始；要先清掉旧环境，跳到<a href="#remove">彻底卸载</a>。</div>
-<p><strong>先准备游戏版本。</strong>2026 年 11 月 24 日核对时，国服商店返回的是 4.1.0。全新 Mac 需要自己持有兼容版本的游戏副本，或等项目适配当前商店版。本机刚做过完整卸载时，可在废纸篓的 <code>R1999-卸载-…/Applications</code> 找到原有的 <code>重返未来：1999.app</code>，将它拖回 Finder 的「应用程序」，然后从下节安装 PlayCover。系统可能要求管理员确认。这里取回的是 App Store 安装文件，游戏资源会在重装后重新下载。<a href="https://apps.apple.com/cn/app/id1611712418">国服 App Store 页面</a></p>
-<details><summary>怎样在仓库目录打开终端？</summary><p>按 ⌘ 空格，搜索并打开「终端」。输入 <code>cd</code> 和一个空格，把 Finder 中的仓库文件夹拖进终端，按回车。再输入 <code>./r1999 --help</code>，看到用法即表示目录正确。</p></details>
+<p>打开苹果菜单  →「关于本机」，确认芯片是 <strong>Apple M 系列（Apple Silicon）</strong>，系统为 <strong>macOS 14.0 或更新版本</strong>（已在 macOS 26.x 实测）。首次进入游戏需下载约 22 GB 资源，准备本机导入包也需要临时磁盘空间。</p>
+<div class="highlight"><strong>零硬编码动态特征码引擎，不再锁死旧版本：</strong>运行时动态扫描 ARM64 特征码，已实测支持国服 <strong>v4.0.0（build 210）</strong>与当前 <strong>v4.1.0（build 220）</strong>，并自动识别 Mac App Store 安装后的 <code>/Applications/1999.app</code> 或本地化名称，无需等待硬编码偏移更新。</div>
+<p><strong>先从 Mac App Store 安装正版游戏。</strong>用你自己的 Apple ID 在 Mac App Store 免费下载 iPad 版《重返未来：1999》。本仓库<strong>不包含任何游戏可执行文件、IPA 安装包或 UnityFramework 二进制</strong>（<code>assets/artwork/</code> 仅收录用于非商业个人 Mac 启动器界面的官方视觉素材，© Bluepoch），所有操作均基于你自己合法安装的本地副本。<a href="https://apps.apple.com/cn/app/id1611712418">国服 App Store 页面</a></p>
+<details><summary>怎样在仓库目录打开终端？</summary><p>按 ⌘ 空格，搜索并打开「终端」。输入 <code>cd</code> 和一个空格，把 Finder 中的仓库文件夹拖进终端，按回车。再输入 <code>./r1999 --help</code>，看到命令列表即表示目录正确。</p></details>
 </section>
-<section id="tools"><h2>安装工具</h2>
-<ol><li><strong>装苹果命令行工具。</strong> 打开「终端」，粘贴下面一行并按回车。在系统弹窗中点「安装」，等它完成。如果提示已经安装，继续下一步。
+
+<section id="tools"><h2>安装前置工具</h2>
+<ol>
+<li><strong>安装苹果命令行工具（Xcode Command Line Tools）。</strong> 打开「终端」，运行下面一行并在弹窗中点「安装」。如果提示已安装，直接继续下一步。
 <div class="command"><pre>xcode-select --install</pre></div></li>
-<li><strong>装 PlayCover。</strong> 打开发行页，在 Assets 中下载 <code>PlayCover_3.1.0.dmg</code>。双击磁盘映像，把 PlayCover 拖到「应用程序」。然后从「应用程序」打开它，直到看见应用资料库。<a href="https://github.com/PlayCover/PlayCover/releases/tag/3.1.0">PlayCover 3.1.0 发行页</a> · <a href="https://docs.playcover.io/getting_started/download_playcover">官方安装图解</a></li></ol></section>
-<section id="import"><h2>导入游戏</h2>
-<h3>从 Mac App Store 安装的国服游戏开始</h3>
-<ol><li>如已取回原有 4.0.0 游戏，跳到下一步。商店提供兼容版本时，在 Mac App Store 用自己的 Apple ID 搜索「重返未来：1999」，选择国服 iPad 版并安装。等 Finder 的「应用程序」里出现 <strong>重返未来：1999</strong>。</li>
-<li>在仓库文件夹双击 <strong>安装.command</strong>。看到「将从你的 App Store 游戏副本准备本机导入包」后按回车。它会读取游戏版本、编译项目并在仓库的 <code>build</code> 文件夹生成 <code>国服-本机导入.ipa</code>。Mac 导入副本省略了 iOS 推送通知扩展。这个文件仅供本人在本机导入。</li>
-<li>Finder 会选中新生成的文件。把它拖到 <strong>PlayCover 的应用资料库</strong>，等游戏图标出现。右键游戏打开设置，保存一次，以便下一步配置登录输入。</li></ol>
-<div class="note"><strong>如果商店提供的是新版本：</strong>准备程序会显示实际 build。当前仓库只为 build 210 提供这条本机打包路径；需要对应版本的适配才能继续。</div>
-<details><summary>我已经有可导入的 IPA，或者 PlayCover 已经装好了游戏</summary><p>把自己已有的兼容国服 IPA 拖进 PlayCover，等游戏出现在资料库，再进入下一节。如果图标已经存在，直接进入下一节即可。普通 App Store 下载的加密 IPA 不能直接拖入使用。<a href="https://docs.playcover.io/getting_started/download_ipa.html">PlayCover 官方导入说明</a></p></details>
+<li><strong>安装 PlayCover 3.x。</strong> 下载 <code>PlayCover_3.1.0.dmg</code>，把 PlayCover 拖到「应用程序」，并打开一次直到看见应用资料库（PlayCover 会自动落盘 <code>PlayTools.framework</code>）。<a href="https://github.com/PlayCover/PlayCover/releases/tag/3.1.0">PlayCover 3.1.0 发行页</a> · <a href="https://docs.playcover.io/getting_started/download_playcover">官方安装图解</a>
+<div class="note"><strong>首次打开被 macOS 拦截怎么办？</strong>若提示「无法验证开发者」或无法直接打开，请前往<strong>「系统设置 → 隐私与安全性」</strong>页面底部，点击<strong>「仍要打开」</strong>放行后再启动 PlayCover。</div></li>
+</ol>
 </section>
-<section id="launch"><h2>部署与启动</h2>
-<ol><li>如果游戏正在运行，按 ⌘Q 退出。回到仓库，再次双击 <strong>安装.command</strong>。这次它会显示「已经找到 PlayCover 中的游戏」，按回车开始部署。</li>
-<li>等终端出现 <strong>「安装完成」</strong>。打开 Finder →「应用程序」→ <strong>重返未来：1999（PlayCover）</strong>。可把这个入口拖到 Dock，之后直接点它启动。</li>
-<li>看到游戏窗口后，点登录页的手机号框试着输入。文字出现、光标能够移动，就完成了。</li></ol>
-<details><summary>双击脚本没有运行，或终端里出现红色报错</summary><p>先在仓库目录打开终端，运行下面的命令查看完整提示。如果提示缺少 PlayTools，请在 PlayCover 的游戏设置中启用 PlayTools，重新导入游戏，再运行安装程序。</p><div class="command"><pre>bash ./安装.command</pre></div></details>
+
+<section id="gui"><h2>原生图形助手（推荐）</h2>
+<p>项目内置原生 macOS 应用 <strong>「R1999 Mac 助手」</strong>，集成了环境体检、四步可视化安装向导、画面/分辨率/帧率/输入模式开关、动态特征码诊断、启动日志查看以及可撤回的安全卸载。</p>
+<ol>
+<li><strong>一键构建并打开图形应用。</strong> 在仓库目录运行下面任意一行（也可直接双击仓库中的 <code>安装.command</code>，按回车自动构建并启动图形界面）：
+<div class="command"><pre>./r1999 app</pre></div>
+<p>或者仅打包到 <code>dist/R1999 Mac 助手.app</code>：</p>
+<div class="command"><pre>./scripts/package-app.sh</pre></div></li>
+<li><strong>跟着「安装向导」完成 4 步：</strong>
+<ul>
+<li><strong>第 I 步 · 环境体检：</strong>自动检查 Apple Silicon、Xcode CLT、PlayCover、PlayTools 以及 App Store 游戏（自动识别 <code>/Applications/1999.app</code>）。</li>
+<li><strong>第 II 步 · 准备本机导入包：</strong>一键编译自定义启动壳、执行动态特征码自检，并通过 APFS 克隆 + <code>zip -0</code>（约 17 秒，带实时 GB/百分比进度）在本机生成不含原版加密引导壳与推送扩展的导入 IPA，随后自动在 Finder 定位。</li>
+<li><strong>第 III 步 · 导入 PlayCover：</strong>点「打开 PlayCover」，把生成的 IPA 拖入 PlayCover 资料库，等待游戏图标出现，再点「重新检测导入状态」。</li>
+<li><strong>第 IV 步 · 一键部署与启动：</strong>自动原子替换启动壳、补齐输入插件、配置<strong>原生键鼠模式</strong>并创建 <code>/Applications/重返未来：1999（PlayCover）.app</code> 入口，点击「启动游戏」即可游玩。</li>
+</ul></li>
+</ol>
+<div class="note"><strong>打包出来的 <code>dist/R1999 Mac 助手.app</code> 可独立使用：</strong>它已内嵌启动壳源码并完成本机 ad-hoc 签名，你可以将它拖入「应用程序」长期保留，随时调整画面比例、网络修复与输入模式。</div>
 </section>
-<section id="use"><h2>登录与更新</h2>
-<h3>账号框点不进去</h3><p>完全退出游戏，在 PlayCover 打开该游戏的设置，保存一次。在仓库目录依次运行以下命令。重新打开后再点手机号框。</p>
+
+<section id="cli"><h2>命令行 / 终端向导</h2>
+<p>如果你更习惯纯命令行，或想通过脚本自动化操作，所有核心流程都保留了完整 CLI 支持：</p>
+<ol>
+<li><strong>只读自检本机游戏：</strong>自动发现 <code>/Applications/1999.app</code> 并验证动态特征码是否唯一命中。
+<div class="command"><pre>./r1999 scan</pre></div></li>
+<li><strong>终端向导准备导入包与部署：</strong>在仓库目录运行 <code>./安装.command --cli</code>（或双击 <code>安装.command</code> 后输入 <code>c</code>）。首次运行会生成 <code>build/国服-本机导入.ipa</code>；拖入 PlayCover 后再次运行即可完成部署、创建 Finder 入口并切好原生键鼠模式。</li>
+<li><strong>日常 CLI 命令：</strong>
+<div class="command"><pre>./r1999 deploy          # 编译启动壳、动态校验并原子部署到 PlayCover
+./r1999 install         # 在 /Applications 建立 Finder 快捷入口
+./r1999 start           # 启动游戏
+./r1999 verify          # 动态校验特征码、PlayTools、Info.plist 与签名
+./r1999 controls native # 切换 PlayCover 原生键鼠模式（缺失配置自动初始化）</pre></div></li>
+</ol>
+<details><summary>也支持 SwiftPM CLI（r1999-cli）与 Python 工具</summary>
+<p>可通过 <code>swift run r1999-cli status</code>、<code>swift run r1999-cli scan /Applications/1999.app</code>，或 <code>python3 locate_offset.py</code> / <code>python3 extract.py</code> 进行只读诊断与偏移检查。</p>
+</details>
+</section>
+
+<section id="settings"><h2>画面、输入与更新</h2>
+<h3>画面与网络策略（无需重新编译）</h3>
+<p>自定义启动壳在每次启动时读取 <code>~/Library/Application Support/R1999Mac/config.plist</code>，并把启动日志写入同目录的 <code>shell-last-run.log</code>。你可以在「R1999 Mac 助手 → 画面与输入」中随时切换并重启游戏生效：</p>
+<ul>
+<li><strong>去黑边补丁（默认开）：</strong>动态定位 <code>WHRateThreshold</code> 并放宽至 <code>0.7537f</code>，彻底禁用 letterbox 黑边遮罩。</li>
+<li><strong>设计分辨率：</strong>默认保留<strong>原生 16:9（1920×1080）</strong>零变形；也可按需切换为 <strong>MacBook 16:10（1728×1080）</strong>、<strong>iPad 4:3（1440×1080）</strong>或自定义宽高。</li>
+<li><strong>帧率上限：</strong>默认<strong>跟随系统/游戏（不干预）</strong>以保证稳定；支持显式选择 <code>60Hz</code> 或实验性 <code>120Hz</code>。实验性 120Hz 会放宽系统 <code>CADisplayLink</code> 上限，3D/战斗场景可能更顺滑，但 Live2D 立绘与部分 UI 动画本身按 30/60Hz 制作；如需实测实际帧率，可在 PlayCover 游戏设置中开启 <strong>Metal HUD</strong> 查看实时 FPS。</li>
+<li><strong>后台下载修复（默认开）：</strong>自动修复 macCatalyst 下 <code>NSURLSession</code> 后台下载卡在 629 KB 并报 <code>Network is unreachable</code> 的问题。</li>
+<li><strong>IPv4 强制兜底（默认关）：</strong>仅在当前网络缺少 IPv6 出口导致连接失败时开启。</li>
+</ul>
+
+<h3>登录框点不进去 / 无法输入</h3>
+<p>完全退出游戏后，在「R1999 Mac 助手 → 画面与输入」中选择<strong>原生键鼠模式</strong>，或在终端运行下面命令（即使尚未在 PlayCover 里保存过设置，也会自动初始化配置文件）：</p>
 <div class="command"><pre>./r1999 controls native &amp;&amp; ./r1999 start</pre></div>
-<p>需要恢复 PlayCover 键位时，退出游戏，运行 <code>./r1999 controls mapped</code> 后重启。</p>
-<h3>更新项目补丁</h3><p>退出游戏，在仓库目录运行下面一行。它会拉取当前分支并重新部署。成功后从原来的 Finder 入口启动。</p><div class="command"><pre>./r1999 update</pre></div>
-<h3>更新游戏本体</h3><p>先确认新游戏版本有对应补丁，再将自己的新版兼容 IPA 导入 PlayCover，退出游戏并运行 <code>./r1999 update</code>。若提示版本不兼容，记录游戏版本并等待适配。仅想检查当前组件和签名时运行 <code>./r1999 verify</code>。</p></section>
-<section id="remove"><h2>彻底卸载</h2><p>要从头重装，先确认账号可以重新登录。以下步骤会清掉本地资源和登录状态，重装后需要重新下载。想保留其他 PlayCover 游戏时，保留共享的 PlayCover 容器和 PlayTools。</p>
-<ol><li><strong>退出并移除入口。</strong>按 ⌘Q 退出游戏。在仓库目录运行下方命令。它仅移除本项目建立的 Finder 链接。
-<div class="command"><pre>./r1999 uninstall</pre></div></li>
-<li><strong>移除游戏及其数据。</strong>在 PlayCover 资料库右键该游戏，选卸载；如果出现数据保留选项，选择删除游戏数据。退出 PlayCover。在 Finder「应用程序」中将 App Store 原版移到废纸篓，并从 Dock 移除旧入口。</li>
-<li><strong>移除 PlayCover。</strong>将「应用程序」里的 PlayCover 移到废纸篓。如果装在个人应用程序目录，按 ⇧⌘G，输入 <code>~/Applications</code>，找到对应应用。</li>
-<li><strong>清掉共享组件和项目数据。</strong>在 Finder 按 ⇧⌘G，逐项前往下面列出的路径，核对名称后将对应项目移到废纸篓。已有其他 PlayCover 游戏时，第一行容器包含它们的安装包与设置。</li></ol>
-<details open><summary>查找本地残留</summary><ul>
-<li>PlayCover 共用：<code>~/Library/Containers/io.playcover.PlayCover</code>、<code>~/Library/Frameworks/PlayTools.framework</code>。</li>
-<li>国服数据：前往 <code>~/Library/Containers</code>，在 Finder 核对游戏名称。macOS 有时给容器分配 UUID，应按名称核实归属。前往 <code>~/Documents</code> 检查游戏写入的 <code>ResLib</code>、<code>logicLog</code>、<code>logicLog.old</code> 和 <code>XfPayReport.sqlite</code>。</li>
-<li>缓存和偏好：在 <code>~/Library/Caches</code>、<code>~/Library/Preferences</code>、<code>~/Library/HTTPStorages</code> 和 <code>~/Library/WebKit</code> 中，检查与 <code>com.bluepoch.m.reverse1999</code> 或 <code>io.playcover.PlayCover</code> 对应的项目。</li>
-<li>旧副本和安装包：检查 <code>~/Library/Application Support/r1999/Backups.noindex</code>、仓库内的 <code>build</code>、下载目录中的 DMG 和自己生成的 IPA。要继续使用本手册可保留仓库源码。</li></ul></details>
-<p>现在可以回到<a href="#tools">安装工具</a>重新开始。移到废纸篓的文件仍占磁盘空间；确认无需恢复后，再从废纸篓删除本次卸载的项目。</p></section>
-<footer><a href="README.md">仓库说明与版本兼容性</a> · <a href="#prepare">回到开头 ↑</a></footer>
+<p>如需恢复 PlayCover 键位映射，退出游戏后运行 <code>./r1999 controls mapped</code> 并重启。</p>
+
+<h3>游戏版本更新后怎么升级</h3>
+<p>由于引擎会在运行时动态扫描特征码，通常<strong>无需改动任何补丁代码</strong>：在 App Store 更新游戏后，打开「R1999 Mac 助手」重新准备导入包、拖入 PlayCover 覆盖导入，再点一次「一键部署」（或运行 <code>./r1999 deploy</code>）即可。若要同步本仓库更新，运行 <code>./r1999 update</code>。</p>
+</section>
+
+<section id="remove"><h2>安全卸载</h2>
+<p>卸载前请确认账号可重新登录。<strong>最推荐的方式</strong>是打开「R1999 Mac 助手 → 维护与安全卸载」，勾选需要清理的项目（支持按大小预览 Finder 快捷入口、临时构建/IPA、<code>R1999Mac</code> 配置与日志、以及 <code>~/Documents</code> 下的游戏残留），所有清理均通过系统 <strong>移至废纸篓</strong>完成，误删可随时还原。</p>
+<details><summary>手动清理清单（不使用图形助手时参考）</summary>
+<ol>
+<li>按 ⌘Q 退出游戏，运行 <code>./r1999 uninstall</code> 移除 <code>/Applications/重返未来：1999（PlayCover）.app</code> 软链接。</li>
+<li>在 PlayCover 资料库右键游戏选择卸载并删除游戏数据；如不再使用，可将 PlayCover 与 App Store 原版 <code>/Applications/1999.app</code> 移至废纸篓。</li>
+<li>按需在 Finder 按 ⇧⌘G 检查以下残留：
+<ul>
+<li>助手配置与日志：<code>~/Library/Application Support/R1999Mac</code></li>
+<li>仓库临时产物：本仓库内的 <code>build/</code>、<code>dist/</code>、<code>.build/</code></li>
+<li>游戏写入 <code>~/Documents</code> 的文件：<code>ResLib</code>、<code>logicLog</code>、<code>logicLog.old</code>、<code>XfPayReport.sqlite</code></li>
+<li>PlayCover 共用（若还有其他 PlayCover 游戏请保留）：<code>~/Library/Containers/io.playcover.PlayCover</code>、<code>~/Library/Frameworks/PlayTools.framework</code></li>
+</ul></li>
+</ol>
+</details>
+</section>
+
+<footer><a href="README.md">R1999-for-Mac 仓库说明与技术原理</a> · <a href="https://github.com/kazunana/R1999-for-Mac">GitHub</a> · 由 Gemini × Antigravity 协同开发 · <a href="#prepare">回到开头 ↑</a></footer>
 </main></div>
 <script>
 document.documentElement.classList.add('js');

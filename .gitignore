@@ -1,7 +1,18 @@
-# 编译产物
+# Swift / macOS App 构建与打包产物
+.build/
+.swiftpm/
+dist/
+*.xcworkspace
+.DS_Store
+
+# 壳与脚本编译产物
 build/
 *.o
 *.dylib
+
+# Python 缓存
+__pycache__/
+*.pyc
 
 # 本地分析报告（extract.py 生成）
 report.json

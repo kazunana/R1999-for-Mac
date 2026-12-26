@@ -358,7 +358,7 @@ def main() -> None:
         print("                    PlayCover 会自己做 IOS->MACCATALYST 与 PlayTools 注入。")
         print("    手动侧载路线：注意本脚本未改 LC_BUILD_VERSION platform，需自行转换。")
     finally:
-        if tmpdir and not args.repack:
+        if tmpdir:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
 

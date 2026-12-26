@@ -1,224 +1,212 @@
-# reverse1999fullscreenformac
+# R1999-for-Mac · R1999 Mac 助手
 
-让《重返未来：1999》(Reverse: 1999) 的 **iPad 版** 在 Apple Silicon Mac 上以「可自由缩放的普通窗口」运行，并去掉 letterbox 黑边。
+**在 Apple Silicon Mac 上，无黑边畅玩《重返未来：1999》。**
 
-**版本**：`v0.1.400` — 补丁版本 `0.1` × 上游游戏 `4.0.0 (build 210)`
+把 Mac App Store 里锁死 `4:3` 窗口、上下厚重黑边的 iPad 版《重返未来：1999》（Reverse: 1999），变成**可自由缩放、原生全屏零黑边、键鼠直通且不卡热更新**的桌面体验——现已配备开箱即用的原生 macOS 图形应用 **「R1999 Mac 助手」**。
 
-**本仓库只包含补丁代码与工具，不含任何游戏文件。** 游戏本体在 App Store **免费下载**，你只需要用自己的 Apple ID 安装一份。
+- **零硬编码偏移**：动态 ARM64 特征码引擎自动扫描 `UnityFramework`，已实测验证国服 **v4.0.0（build 210）** 与 **v4.1.0（build 220）**，跨版本免维护
+- **原生 SwiftUI 桌面助手**：四步可视化向导、APFS + `zip -0` 约 17 秒生成本机导入包、画面/分辨率/帧率/输入一站式调节、实时诊断与仅移入废纸篓的安全卸载
+- **纯本地兼容性辅助**：不含任何游戏本体或 IPA，所有操作均基于你自己从 Mac App Store 免费安装的合法副本
 
-[English](README.en.md) · [日本語](README.ja.md)
+[English](README.en.md) · [日本語](README.ja.md) · [图文安装手册（guide.html）](guide.html)
+
+> **版权与合规声明**：本仓库**不包含任何游戏可执行文件、IPA 安装包、UnityFramework 二进制或加密密钥**，仅作为个人正版 Mac 游玩体验的本地兼容性辅助工具。`assets/artwork/` 中收录的官方宣传图与 UI 视觉素材版权归深蓝互动（Bluepoch）所有，仅用于非商业个人启动器界面展示。
 
 ---
 
-## 1. 它解决了什么问题
+## 1. 快速上手：原生 macOS 应用「R1999 Mac 助手」
 
-App Store 的 iPad 版装到 Mac 上，跑的是「iOS app on Mac」：
+### 前置准备
 
-| 现状 | 原因 |
+1. **硬件与系统**：Apple Silicon Mac（M1/M2/M3/M4 系列），macOS 14.0+（已在 macOS 26.x 实测）。
+2. **安装正版游戏**：用你自己的 Apple ID 从 Mac App Store 免费安装 iPad 版《重返未来：1999》（助手会自动识别 `/Applications/1999.app` 或本地化应用名）。
+3. **安装 Xcode Command Line Tools**：
+   ```bash
+   xcode-select --install
+   ```
+4. **安装 PlayCover 3.x**：从 [PlayCover 3.1.0 发行页](https://github.com/PlayCover/PlayCover/releases/tag/3.1.0) 下载并拖入「应用程序」，打开一次直到看到应用资料库。
+   > **macOS 拦截提示**：首次打开 PlayCover 若提示「无法验证开发者」或被系统拦截，请前往**「系统设置 → 隐私与安全性」**页面底部点击**「仍要打开」**放行，否则无法直接启动。
+
+### 一键构建并启动图形助手
+
+```bash
+# 克隆仓库并进入目录
+git clone https://github.com/kazunana/R1999-for-Mac.git
+cd R1999-for-Mac
+
+# 方式 A：构建并打包独立的 dist/R1999 Mac 助手.app
+./scripts/package-app.sh
+
+# 方式 B：自动构建（若尚未打包）并直接打开图形应用
+./r1999 app
+```
+
+打包产物 `dist/R1999 Mac 助手.app` 已完成本机 ad-hoc 签名并内嵌启动壳源码与界面素材，可直接双击或拖入「应用程序」长期使用（也可双击仓库里的 `安装.command` 自动引导构建与打开）。
+
+### 跟着「四步安装向导」完成部署
+
+| 步骤 | 助手为你做什么 |
 |---|---|
-| 窗口锁死 1366×1024（4:3），拖不动 | `UIRequiresFullScreen=true` + 只允许横屏 |
-| 上下大片黑边 | 游戏按 1920×1080(16:9) 设计，4:3 窗口必然 letterbox |
-| 全屏又出现左右黑边 | 窗口比例固定 4:3，屏幕是 16:10 |
-
-改完之后：窗口可任意缩放、可全屏，**16:9 下零黑边**。
-
----
-
-## 2. 原理（四层）
-
-### ① 关键观测：FairPlay 只锁了 32 KB
-
-```
-Wrapper/1999.app/1999          71,632 B   __TEXT 32 KB   cryptid=1 → 加密
-  └ 只是个标准 Unity iOS 引导壳，负责加载 UnityFramework 再调 runUIApplicationMain
-
-Frameworks/UnityFramework.framework/UnityFramework
-                              143,858,752 B              cryptid=0 → 明文
-  └ il2cpp 全部逻辑：18,279 类型 / 167,004 方法
-```
-
-游戏的真正代码是明文，加密的只有那个几十 KB 的引导壳。
-
-### ② 自写引导壳（绕过 FairPlay）
-
-用 objc runtime 复刻标准 Unity iOS 引导流程，编译成 macCatalyst 二进制后顶替 `1999`：
-
-```objc
-NSBundle *b = [NSBundle bundleWithPath:@".../Frameworks/UnityFramework.framework"];
-[b load];
-id ufw = [b.principalClass getInstance];
-if (![ufw appController]) [ufw setExecuteHeader:&_mh_execute_header];
-[ufw runUIApplicationMainWithArgc:argc argv:argv];
-```
-
-加密的那个 `1999` 从此不参与执行。
-
-**坑**：`setDataBundleId:` 千万别调。调了 Unity 会去 `UnityFramework.framework/Data/` 找 `global-metadata.dat`，直接 IL2CPP 初始化失败退出。
-
-### ③ PlayCover 做平台转换
-
-PlayCover 3.x 导入 app 时会：
-
-- 把 app 内所有 Mach-O 的 `LC_BUILD_VERSION platform` 从 `IOS` 改成 `MACCATALYST`
-- 注入 `PlayTools.framework`（鼠标→`UITouch` 映射、窗口管理）
-- 用 ad-hoc 签名重签
-
-改完就是个普通 Mac app，窗口可自由缩放。
-
-**坑 1**：PlayCover 注入 dylib 路径字符串时写在 `main` 附近。壳的 `main` 太靠前会被覆盖成乱码（`EXC_BAD_INSTRUCTION`，`subcode` 里能看到 ASCII）。所以 `entry.s` 里 `_main` 前面有 `.space 0x1200` 护栏。
-
-**坑 2**：必须链接 `PlayTools`，否则游戏能跑但**鼠标点击完全没反应**（没有 UITouch 转换）。
-
-### ④ 内存补丁（壳里，Unity 初始化前）
-
-```
-ZProj.ScreenAdaption（纯代码静态类，不在任何 AssetBundle 里）
-    DesignWidth       = 1920.0f      UnityFramework 偏移 0x6e07a30
-    DesignHeight      = 1080.0f      偏移 0x6e07a34
-    WHRateThreshold   = 0.01f        偏移 0x54daafc   movk w9,#0x3c23
-
-    _GetHeightScaleRate()  0x54da6ac   |screenAspect − 16:9| <= 0.01 ? 1.0 : 补偿系数
-    _AutoAdapterMask()     0x54da7dc   (rate−1) > 0.01 ? 激活 maskRoots 黑边遮罩 : 关闭
-    LateUpdate()           0x54daa74   窗口变化时重跑
-```
-
-屏 4:3 = 1.3339 vs 设计 16:9 = 1.7778，差 **0.4439 ≫ 0.01** → 遮罩必然激活。
-
-壳里 `vm_protect` 拿到写权限后改 4 个字节：
-
-```
-0x54daafc:  69 84 a7 72  →  09 e8 a7 72
-            movk w9,#0x3c23  →  movk w9,#0x3f40   (0.01f → 0.7537f)
-```
-
-阈值放大后 `(rate − 1) > threshold` 恒为假 → 黑边遮罩永不激活。
-
-### 另外修的三个 Mac 移植坑
-
-| 症状 | 原因 | 修法 |
-|---|---|---|
-| 热更新卡在 629 KB 死循环，日志刷 `Network is unreachable!` | 游戏用 `NSURLSession` **background session** 下载，macCatalyst 下后台传输不回 delegate，超时后被 Unity 包装成 unreachable | 壳里 swizzle `backgroundSessionConfigurationWithIdentifier:` → `defaultSessionConfiguration` |
-| 部分环境同样报 unreachable | 本机无 IPv6 出口路由 | interpose `getaddrinfo` 强制 `AF_INET` |
-| 鼠标点不动 | PlayTools 未加载 | 编译时 `-Wl,-weak_framework,PlayTools -Wl,-rpath,$HOME/Library/Frameworks` |
+| **I. 环境体检** | 自动检查 Apple Silicon、Xcode CLT、PlayCover、PlayTools 以及 App Store 游戏安装状态 |
+| **II. 准备本机导入包** | 编译自定义启动壳、动态特征码自检，使用 APFS 零拷贝克隆 + `zip -0`（约 17 秒，带实时 GB/百分比进度）在本机生成不含原版加密引导壳的导入 IPA，并在 Finder 中自动定位 |
+| **III. 导入 PlayCover** | 点击「打开 PlayCover」，把生成的 IPA 拖入资料库等待图标出现（首次打开若被拦截，在「系统设置 → 隐私与安全性」底部点「仍要打开」），随后点「重新检测」 |
+| **IV. 一键部署与启动** | 原子替换启动壳、补齐 `AKInterface` 插件、自动切换 **PlayCover 原生键鼠模式**并创建 `/Applications/重返未来：1999（PlayCover）.app` 快捷入口 |
 
 ---
 
-## 3. 兼容性
+## 2. 核心功能亮点
+
+- **彻底移除黑边遮罩**：运行时动态扫描并放宽 `WHRateThreshold`（`0.01f → 0.7537f`），配合 PlayCover macCatalyst 窗口化，任意比例自由缩放、16:9 零黑边。
+- **多档设计分辨率预设**：默认保留 **原生 16:9（1920×1080）** 零变形，也支持在图形界面一键切换 **MacBook 16:10（1728×1080）**、**iPad 4:3（1440×1080）** 或自定义宽高，重启游戏即生效。
+- **PlayCover 原生键鼠模式**：关闭触屏键位映射并启用滚轮与输入法直通，彻底解决登录页账号/密码框点不进去、无法输入的问题（缺失 PlayCover 设置文件时自动初始化，并保留已有自定义项）。
+- **网络与热更新修复**：自动将 macCatalyst 下会卡死在 629 KB 并报 `Network is unreachable` 的 `NSURLSession` 后台下载会话转为默认会话；同时提供可选的 **IPv4 强制兜底**开关（默认关闭，无 IPv6 出口时可按需开启）。
+- **实验性高帧率选项**：支持默认不干预（最稳）、`60Hz` 或实验性 `120Hz`（放宽 `CADisplayLink` 上限并写入 ProMotion 键值）。
+  > **关于 120Hz 的实测说明**：3D 与战斗场景可能更顺滑，但 Live2D 立绘与部分 UI 动画本身按 30/60Hz 制作；如需观察实际帧率，可在 PlayCover 游戏设置中开启 **Metal HUD** 查看实时 FPS。
+- **实时诊断与安全卸载**：图形界面内置 Mach-O 与动态特征码扫描面板（UUID / `cryptid` / 十六进制偏移）、`shell-last-run.log` 日志查看器，以及按项勾选、**仅移入废纸篓**（`FileManager.trashItem`，可随时撤回）的安全清理功能。
+
+---
+
+## 3. 核心原理与架构
+
+### ① 为什么不需要「解密 IPA」
+
+在用户自己从 Mac App Store 安装的正版包（如 `/Applications/1999.app/Wrapper/1999.app/`）中：
+
+```text
+Wrapper/1999.app/1999                              ~70–90 KB   cryptid=1 (FairPlay 加密)
+  └ 仅是标准 Unity iOS 引导壳，负责加载 UnityFramework 并调用 runUIApplicationMain
+
+Frameworks/UnityFramework.framework/UnityFramework ~144 MB     cryptid=0 (明文)
+  └ 全部 IL2CPP 游戏逻辑（位于 __TEXT,il2cpp）
+```
+
+本项目不解密、也不执行加密的原版 `1999` 引导壳，而是用纯开源的 `shell/entry.s` + `shell/shell.m` 在本机编译 macCatalyst 启动壳直接顶替它：
+
+- `shell/entry.s` 在 `_main` 前保留 `.space 0x1200` 护栏，避免 PlayCover 注入 dylib 路径字符串覆写入口代码。
+- 严格遵循 Unity 引导流程且**不调用 `setDataBundleId:`**，避免 IL2CPP 找不到 `global-metadata.dat`。
+- 弱链并配置 `@rpath` 加载 `PlayTools.framework`，确保鼠标点击与窗口缩放正常响应。
+
+### ② 零硬编码动态 ARM64 特征码扫描
+
+`shell.m`（运行时）、`R1999Core`（Swift 引擎）与 `locate_offset.py`（Python 工具）共用同一套扫描引擎：
+
+1. **覆盖全部 `__TEXT` 可执行段**：优先扫描 `__TEXT,il2cpp`，同时涵盖 `__TEXT,__text` 等带指令属性的段。
+2. **唯一定位 `WHRateThreshold` 指令序列**：
+   ```asm
+   mov  wRd, #0xd70a               ; 529AE140 | rd
+   movk wRd, #0x3c23, lsl #16      ; 72A78460 | rd  -> 0x3c23d70a (0.01f)
+   str  wRd, [xRn, #8]             ; B9000800 | rd
+   ```
+   优先精确匹配 `w9/x8`，未命中时退回寄存器无关扫描；仅在全段唯一命中（1 处）时才写入，保证安全。
+3. **反解 `ADRP + LDR D0` 定位设计分辨率**：解码紧邻序列前 12 字节的 `ADRP` 与 `LDR D0` 指令，精确推导 `DesignWidth / DesignHeight`（`1920.0f / 1080.0f`）地址。
+4. **UUID 快速路径缓存**：同版本 `LC_UUID` 匹配且指令校验通过时直接命中；游戏更新导致 UUID 变化时自动重新全段扫描，无需改代码。
+
+### ③ 运行时配置与日志
+
+启动壳读取 `~/Library/Application Support/R1999Mac/config.plist`（图形界面自动维护，缺失时使用安全默认值），并输出诊断日志到 `~/Library/Application Support/R1999Mac/shell-last-run.log`：
+
+| 配置键 | 可选值 / 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `removeLetterbox` | `Bool` | `true` | 运行时放宽 `WHRateThreshold` 至 `0.7537f`，禁用黑边遮罩 |
+| `designResolutionMode` | `native16x9` / `macbook16x10` / `ipad4x3` / `custom` | `native16x9` | 设计分辨率策略（1920×1080 / 1728×1080 / 1440×1080 / 自定义） |
+| `customDesignWidth` / `Height` | `Double` | `1920` / `1080` | `custom` 模式下的宽高（`640–7680` × `480–4320`） |
+| `fpsCapMode` | `default` / `cap60` / `cap120` | `default` | 可选 `CADisplayLink` 帧率上限（`cap120` 为实验性） |
+| `fixBackgroundDownload` | `Bool` | `true` | 修复 macCatalyst 下 `NSURLSession` 后台热更新卡 629 KB |
+| `forceIPv4` | `Bool` | `false` | 可选 `getaddrinfo` 强制 IPv4 兜底 |
+| `cachedThresholdOffset` / `cachedDesignOffset` / `cachedUnityUUID` | `UInt64` / `String` | 自动管理 | 同 UUID 快速路径缓存 |
+
+---
+
+## 4. 兼容性与已验证版本
 
 | 项 | 状态 |
 |---|---|
-| 区服 | 国服 `com.bluepoch.m.reverse1999` **v4.0.0 (build 210)** — 已实测 |
-| 国际服 | `com.bluepoch.m.en.reverse1999.ios` — 结构相同，未实测（偏移需自行确认） |
-| 日服 | 未验证 |
-| macOS | 26.x（Apple Silicon，M 系列） |
-| PlayCover | 3.1.0 |
-| 游戏引擎 | Unity 2022.3.62f2 + il2cpp（metadata v31） |
+| 国服 `com.bluepoch.m.reverse1999` **v4.1.0 (build 220)** | **已实测**（动态定位 `threshold=0x5534620`, `design=0x6e6f080`） |
+| 国服 `com.bluepoch.m.reverse1999` **v4.0.0 (build 210)** | **已实测**（动态定位 `threshold=0x54daafc`, `design=0x6e07a30`） |
+| 国际服 `com.bluepoch.m.en.reverse1999.ios` / 日服 | 理论自动兼容（可用 `r1999-cli scan` 或 `locate_offset.py` 预先验证） |
+| 硬件与系统 | Apple Silicon Mac（M 系列），图形应用需 macOS 14.0+（已在 macOS 26.x 验证） |
+| PlayCover | 3.1.0（自动探测 `~/Library/Frameworks` 与 `PlayCover.app/Contents/Frameworks`） |
 
 ---
 
-## 4. 快速开始
+## 5. 命令行快速参考（CLI）
 
-首次安装请在 clone 后双击仓库根目录的 [guide.html](guide.html)。按页面提示安装 PlayCover、导入游戏，再双击「安装.command」。页面也包含完整卸载步骤。
-
-先装好 PlayCover 和 Xcode Command Line Tools，在 PlayCover 中导入游戏一次。已经导入的副本可直接复用。以下命令在仓库目录运行，仅部署到 PlayCover 容器。
+如果你偏好纯终端或脚本自动化，项目提供 `./r1999`、Swift CLI（`r1999-cli`）与 Python 只读诊断脚本：
 
 ```bash
-./r1999 deploy          # 编译、检查游戏版本、补齐输入插件并签名部署
-./r1999 install         # 在 /Applications 建立指向现有游戏的 Finder 入口（只需一次）
-./r1999 start           # 启动现有游戏
-./r1999 verify          # 检查组件、签名和链接
-./r1999 update          # 快进更新当前 Git 分支，然后重新部署
+# 图形应用
+./r1999 app                    # 自动打包（如未构建）并打开「R1999 Mac 助手.app」
+./r1999 app --rebuild          # 强制重新构建并打开
+
+# 核心管理命令
+./r1999 scan                   # 自动发现本机游戏并只读校验动态特征码
+./r1999 deploy                 # 编译启动壳、动态校验、补齐 AKInterface 并原子部署到 PlayCover
+./r1999 install                # 在 /Applications 创建「重返未来：1999（PlayCover）.app」快捷入口
+./r1999 uninstall              # 仅移除 /Applications 快捷入口（不动游戏本体）
+./r1999 start                  # 启动 PlayCover 中的游戏
+./r1999 verify                 # 校验组件、动态特征码、PlayTools、Info.plist 与签名
+./r1999 update                 # 快进拉取当前分支并重新部署
+
+# PlayCover 输入模式（缺失设置文件时自动初始化）
+./r1999 controls native        # 原生键鼠模式（推荐：修复登录框焦点与输入）
+./r1999 controls mapped        # 切回 PlayCover 键位映射模式
+./r1999 controls status        # 查看当前输入模式
+
+# SwiftPM CLI 与 Python 只读诊断
+swift run r1999-cli status
+swift run r1999-cli scan /Applications/1999.app
+python3 extract.py
+python3 locate_offset.py
 ```
 
-**登录框点不进去时**，先完全退出游戏，执行 `./r1999 controls native`，再执行 `./r1999 start`。点击账号框，观察是否出现光标，再切换到密码框。这个模式关闭该游戏的 PlayCover 按键映射，让 Mac Catalyst 直接处理点击和键盘事件。要恢复游戏键位，退出游戏后执行 `./r1999 controls mapped` 并重新启动。
+### 游戏本体更新后怎么升级
 
-游戏本体升级后，先在 PlayCover 导入新版本，再执行 `./r1999 deploy`。部署会检查现有窗口补丁对应的字节，在同一卷的临时副本中签名，校验成功后替换游戏包。
+App Store 更新游戏后，通常**无需修改任何补丁代码**：打开「R1999 Mac 助手」重新执行「准备本机导入包」→ 拖入 PlayCover 覆盖导入 → 点击「一键部署」（或运行 `./r1999 deploy`）即可。
 
 ---
 
-## 5. 已知问题
+## 6. 仓库结构
 
-| # | 问题 | 影响 | 状态 |
-|---|---|---|---|
-| 1 | 登录时账号或密码框无法获得焦点 | 鼠标点击后无法输入 | 本机 PlayCover 3.1.0 切换到第 4 节的原生点击模式后，已确认手机号框能获得焦点并输入 |
-| 2 | 16:10 全屏仍有约 5% 上下黑边 | 屏幕 3024×1964 (1.539) ≠ 设计 16:9 (1.778) | 窗口拖成 16:9 即零黑边；16:10 满屏需改 Camera aspect（v0.2） |
-| 3 | 120Hz 未验证 | 屏幕支持 ProMotion，但游戏可能自设 `Application.targetFrameRate=60` 覆盖掉 hook | v0.2 |
-| 4 | 首次启动要全量下载 ~22 GB | PlayCover 的 app 是独立容器 | 正常。原版已下的资源受 TCC 隔离，无法直接复用 |
-| 5 | 游戏不做沙盒，直接往 `~/Documents/` 写 | `ResLib/`、`logicLog`、`XfPayReport.sqlite` 散在 Documents | 可手动清理 |
-
----
-
-## 6. 游戏版本更新后要做什么
-
-**壳不用改，偏移要重新定位 —— 用特征码可以做到近乎零维护。**
-
-`locate_offset.py` 用 12 字节特征码在 `UnityFramework` 里搜索：
-
-```
-49 e1 9a 52    mov  w9, #0xd70a
-69 84 a7 72    movk w9, #0x3c23, lsl #16      ← 0x3c23 就是 0.01f
-09 09 00 b9    str  w9, [x8, #8]
-```
-
-实测 v4.0.0：原版与 PlayCover 转换后的二进制里都**只有 1 处命中**，唯一性没问题。
-
-| 变化 | 需要做的事 |
-|---|---|
-| 小版本更新（4.0.x → 4.1.x） | 跑 `locate_offset.py` 拿新偏移，壳逻辑不动 |
-| 官方重写适配系统 | 重新逆向 `ScreenAdaption` |
-| Unity 大版本升级（2022.3 → 6.x） | il2cpp 元数据格式变，重新 dump 方法地址 |
-
----
-
-## 7. 游戏本体从哪来（提取方式）
-
-**全部来自你自己机器上已安装的正版 app**，不需要解密 IPA、不需要越狱：
-
-```
-/Applications/重返未来：1999.app/
-└── Wrapper/1999.app/
-    ├── 1999                                       ← 加密壳，本项目不执行它
-    ├── Frameworks/UnityFramework.framework/       ← 明文，运行时由我们的壳加载
-    ├── Data/Managed/Metadata/global-metadata.dat  ← 类型/方法表，用于定位偏移
-    └── Data/                                      ← 资源，原样使用
-```
-
-`extract.py` 做的事（**只读**，不产出可分发的游戏文件）：
-
-1. 读出 `UnityFramework` 的 sha256 / 段布局 / 加密状态
-2. 读出 `global-metadata.dat` 的版本与类型/方法计数
-3. 用特征码定位阈值与设计分辨率的偏移，打印报告
-4. 可选：解析 metadata，列出 `ZProj.ScreenAdaption` 各方法的 RVA
-
-它**不会**把 UnityFramework 或任何游戏资源复制进仓库，只生成一份 `report.json` 给 `build.sh` 用。
-
-> 这也是为什么本项目不需要「解密 IPA」——PlayCover 只是平台转换器，壳由我们自己提供，加密的主二进制自始至终不参与。
-
----
-
-## 8. 仓库结构
-
-```
-reverse1999fullscreenformac/
-├── README.md / README.en.md / README.ja.md
+```text
+R1999-for-Mac/
+├── Package.swift                 # SwiftPM 工程（R1999Core / r1999-cli / R1999App / R1999CoreTests）
+├── Sources/
+│   ├── R1999Core/                # Swift 核心引擎（Mach-O 解析、动态特征码扫描、APFS+zip-0 打包、部署、配置、安全卸载）
+│   ├── R1999App/                 # 原生 macOS SwiftUI 应用「R1999 Mac 助手」
+│   └── r1999-cli/                # Swift 命令行工具
+├── Tests/
+│   └── R1999CoreTests/           # 单元测试（Mach-O / ARM64 动态扫描 / IPA 打包 / 配置与 PlayCover 设置往返）
+├── assets/
+│   └── artwork/                  # 官方宣传图与 UI 视觉素材（© Bluepoch，仅用于非商业个人启动器界面）
+├── scripts/
+│   └── package-app.sh            # 构建并打包 dist/R1999 Mac 助手.app（内嵌界面素材、图标与签名）
 ├── shell/
-│   ├── entry.s          .space 0x1200 护栏 + b _r1999_main
-│   └── shell.m          壳本体：PlayTools 弱链 / CADisplayLink hook /
-│                        阈值补丁 / background session 修复 / IPv4 强制
-├── build.sh             编译 → 部署 → 重签 → 自检
-├── locate_offset.py     特征码搜索，输出偏移报告
-├── extract.py           从本机正版读取信息并自检（只读）
-├── patch_ipa.py         把壳塞进解包后的 IPA
-└── docs/
-    ├── ANATOMY.md       为什么正版装不上补丁（FairPlay / amfid / TCC 三条实测）
-    └── IPA-SOURCES.md   解密 IPA 渠道调研结论
+│   ├── entry.s                   # .space 0x1200 护栏 + b _r1999_main
+│   └── shell.m                   # 自定义启动壳（动态扫描 / config.plist / 下载修复 / IPv4 / FPS）
+├── r1999                         # 快捷 CLI 入口（app / deploy / controls / verify / scan 等）
+├── build.sh                      # 编译 → 动态校验 → 原子部署 → 自检
+├── 安装.command                   # Finder 双击入口（优先引导图形应用，支持 --cli 终端向导）
+├── locate_offset.py              # ARM64 动态特征码与 ADRP+LDR 偏移扫描器
+├── extract.py                    # 只读元信息与兼容性自检脚本
+├── deploy.py                     # 原子暂存、签名与 Darwin RENAME_SWAP 替换部署
+├── patch_ipa.py                  # 解包 IPA 塞壳、补齐 ProMotion plist 键与重签
+├── patch_r1999.py                # 离线静态修补脚本（支持动态特征码定位）
+├── guide.html                    # 图文安装与卸载手册
+├── IPA-SOURCES.md                # IPA 来源与合规说明调研
+└── README.md / README.en.md / README.ja.md
 ```
 
 ---
 
-## 9. 免责
+## 7. 致谢与开发说明
 
-- 本项目**不含**任何游戏文件、资源或密钥；游戏本体在 App Store 免费下载。
-- 仅用于让你在 Mac 上以合适的窗口尺寸游玩**你自己安装**的副本。
-- 修改后的应用由你自己在本机签名运行，不影响服务器端校验。
-- 请勿分发修改后的 `.ipa`。
+- 本项目（包括自定义 macCatalyst 启动壳、零硬编码动态适配引擎、原生 macOS SwiftUI 应用「R1999 Mac 助手」以及配套介绍视频）全程由 **Gemini × Antigravity（反重力）** 协同开发与生成。
+- 衷心感谢 **PlayCover** 开源社区提供 macCatalyst 转换与 `PlayTools` 输入适配基础设施。
+
+---
+
+## 8. 免责与合规
+
+- 本仓库**完全不包含**任何游戏可执行文件、IPA 安装包、UnityFramework 二进制或加密密钥；游戏本体需由用户自行在 Mac App Store 免费下载。
+- `assets/artwork/` 中收录的官方宣传图、Logo 与立绘等视觉素材版权归深蓝互动（Bluepoch）所有，仅用于本开源工具的非商业个人 Mac 启动器界面展示；如版权方有异议，请联系移除。
+- 编译与签名均在用户本机完成，请勿分发任何包含游戏文件的 `.ipa` 或修改后的游戏副本。
