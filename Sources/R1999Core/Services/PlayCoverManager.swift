@@ -69,6 +69,24 @@ public struct PlayCoverManager: Sendable {
         return settings
     }
 
+    /// Update PlayCover window sizing / aspect mode (`resolution` + `resizableAspectRatioType`) while preserving unknown keys.
+    @discardableResult
+    public func setWindowMode(_ mode: PlayCoverWindowMode, for bundleId: String) throws -> PlayCoverSettings {
+        var settings = try loadSettings(for: bundleId)
+        settings.windowMode = mode
+        try saveSettings(settings, for: bundleId)
+        return settings
+    }
+
+    /// Toggle Apple's Metal Performance HUD overlay (`metalHUD`) in PlayCover App Settings.
+    @discardableResult
+    public func setMetalHUD(_ enabled: Bool, for bundleId: String) throws -> PlayCoverSettings {
+        var settings = try loadSettings(for: bundleId)
+        settings.metalHUD = enabled
+        try saveSettings(settings, for: bundleId)
+        return settings
+    }
+
     /// Check whether a PlayCover game instance at `bundlePath` is currently running.
     public func isGameRunning(bundlePath: URL) -> Bool {
         let targetPrefix = bundlePath.standardizedFileURL.path

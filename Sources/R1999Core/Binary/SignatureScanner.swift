@@ -17,8 +17,12 @@ public struct SignatureScanner: Sendable {
     public static let exactW9MovkPatched: UInt32 = 0x72A7_E809
     public static let exactW9Str: UInt32 = 0xB900_0909
 
-    private static let designWidthRange: ClosedRange<Float> = 1900.0...1940.0
-    private static let designHeightRange: ClosedRange<Float> = 1060.0...1100.0
+    // Valid positive DesignWidth/DesignHeight range (covers original 1920x1080 as well as
+    // disk-patched 16:10 1728x1080, 4:3 1440x1080, or custom resolutions matching shell.m bounds).
+    private static let designWidthValidRange: ClosedRange<Float> = 640.0...7680.0
+    private static let designHeightValidRange: ClosedRange<Float> = 480.0...4320.0
+    private static let designWidthOriginalRange: ClosedRange<Float> = 1900.0...1940.0
+    private static let designHeightOriginalRange: ClosedRange<Float> = 1060.0...1100.0
 
     private let inspector = MachOInspector()
 
@@ -256,9 +260,10 @@ public struct SignatureScanner: Sendable {
         var designWidth: Float?
         var designHeight: Float?
         var designVerified = false
+        var designIsOriginal = false
 
         if hit.seqFileOffset >= hit.sectionStartOffset + 12 {
-            let decoded: (UInt64, Float, Float, Bool)? = data.withUnsafeBytes { raw in
+            let decoded: (UInt64, Float, Float, Bool, Bool)? = data.withUnsafeBytes { raw in
                 let adrpOff = Int(hit.seqFileOffset - 12)
                 let ldrOff = Int(hit.seqFileOffset - 8)
                 guard adrpOff >= 0, ldrOff + 4 <= raw.count else { return nil }
@@ -283,15 +288,20 @@ public struct SignatureScanner: Sendable {
                 let hBits = raw.loadUnaligned(fromByteOffset: Int(absDesignOff) + 4, as: UInt32.self)
                 let dw = Float(bitPattern: wBits)
                 let dh = Float(bitPattern: hBits)
-                let verified = Self.designWidthRange.contains(dw) && Self.designHeightRange.contains(dh)
-                return (absDesignOff - machO.sliceOffset, dw, dh, verified)
+                let verified = dw.isFinite && dh.isFinite
+                    && Self.designWidthValidRange.contains(dw)
+                    && Self.designHeightValidRange.contains(dh)
+                let isOrig = Self.designWidthOriginalRange.contains(dw)
+                    && Self.designHeightOriginalRange.contains(dh)
+                return (absDesignOff - machO.sliceOffset, dw, dh, verified, isOrig)
             }
 
-            if let (dOff, dw, dh, verified) = decoded {
+            if let (dOff, dw, dh, verified, isOrig) = decoded {
                 designOffset = dOff
                 designWidth = dw
                 designHeight = dh
                 designVerified = verified
+                designIsOriginal = isOrig
             }
         }
 
@@ -313,6 +323,7 @@ public struct SignatureScanner: Sendable {
             designWidth: designWidth,
             designHeight: designHeight,
             designVerified: designVerified,
+            designIsOriginal: designIsOriginal,
             scannedBundle: bundle
         )
     }

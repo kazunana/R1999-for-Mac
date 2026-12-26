@@ -307,4 +307,97 @@ struct MachOAndScannerTests {
             #expect(report.designOffset == 0x6e6f080)
         }
     }
+
+    @Test("GameDeployer disk-level UnityFramework patch is reversible and re-scannable")
+    func diskLevelUnityFrameworkPatchAndRescan() throws {
+        let seqOff = 0x4500
+        let designOff = 0x8280
+        let vmBase: UInt64 = 0x0
+
+        let data = SyntheticMachOBuilder.buildMachO(
+            codeSectionName: "il2cpp",
+            textVMBase: vmBase
+        ) { buf in
+            let adrp = SyntheticMachOBuilder.encodeADRP(
+                rd: 9,
+                pcVMAddr: vmBase + UInt64(seqOff - 12),
+                targetVMAddr: vmBase + UInt64(designOff)
+            )
+            let ldr = SyntheticMachOBuilder.encodeLDRDouble(rt: 0, rn: 9, byteOffset: UInt32(designOff & 0xFFF))
+            let seq = SyntheticMachOBuilder.encodeThresholdSequence(rd: 9, baseRn: 8, patched: false)
+
+            writeU32(adrp, into: &buf, at: seqOff - 12)
+            writeU32(ldr, into: &buf, at: seqOff - 8)
+            writeU32(0xFD00_0100, into: &buf, at: seqOff - 4)
+            writeU32(seq[0], into: &buf, at: seqOff)
+            writeU32(seq[1], into: &buf, at: seqOff + 4)
+            writeU32(seq[2], into: &buf, at: seqOff + 8)
+
+            writeFloat(1920.0, into: &buf, at: designOff)
+            writeFloat(1080.0, into: &buf, at: designOff + 4)
+        }
+
+        let tmpFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("r1999-disk-patch-\(UUID().uuidString).bin")
+        try data.write(to: tmpFile)
+        defer { try? FileManager.default.removeItem(at: tmpFile) }
+
+        let scanner = SignatureScanner()
+        let initialReport = try scanner.scanUnityFramework(at: tmpFile)
+        #expect(initialReport.thresholdState == .original)
+        #expect(initialReport.designVerified)
+        #expect(initialReport.designIsOriginal)
+        #expect(initialReport.designWidth == 1920.0)
+        #expect(initialReport.designHeight == 1080.0)
+
+        // 1. Apply disk patch: removeLetterbox=true + MacBook 16:10 (1728x1080)
+        let patchedCfg = R1999Config(
+            removeLetterbox: true,
+            designResolutionMode: .macbook16x10
+        )
+        let summary1 = try GameDeployer.patchUnityFrameworkOnDisk(
+            at: tmpFile,
+            scanReport: initialReport,
+            config: patchedCfg
+        )
+        #expect(summary1.patchedThreshold)
+        #expect(summary1.thresholdEnabled)
+        #expect(summary1.patchedDesign)
+        #expect(summary1.designWidth == 1728.0)
+        #expect(summary1.designHeight == 1080.0)
+
+        // Re-scan after disk patch: must still be compatible & designVerified=true!
+        let afterPatchReport = try scanner.scanUnityFramework(at: tmpFile)
+        #expect(afterPatchReport.isCompatible)
+        #expect(afterPatchReport.thresholdState == .patched)
+        #expect(afterPatchReport.thresholdOffset == initialReport.thresholdOffset)
+        #expect(afterPatchReport.designOffset == initialReport.designOffset)
+        #expect(afterPatchReport.designVerified)
+        #expect(!afterPatchReport.designIsOriginal)
+        #expect(afterPatchReport.designWidth == 1728.0)
+        #expect(afterPatchReport.designHeight == 1080.0)
+
+        // 2. Revert on disk: removeLetterbox=false + native16x9 (1920x1080)
+        let revertCfg = R1999Config(
+            removeLetterbox: false,
+            designResolutionMode: .native16x9
+        )
+        let summary2 = try GameDeployer.patchUnityFrameworkOnDisk(
+            at: tmpFile,
+            scanReport: afterPatchReport,
+            config: revertCfg
+        )
+        #expect(summary2.patchedThreshold)
+        #expect(!summary2.thresholdEnabled)
+        #expect(summary2.designWidth == 1920.0)
+        #expect(summary2.designHeight == 1080.0)
+
+        let afterRevertReport = try scanner.scanUnityFramework(at: tmpFile)
+        #expect(afterRevertReport.isCompatible)
+        #expect(afterRevertReport.thresholdState == .original)
+        #expect(afterRevertReport.designVerified)
+        #expect(afterRevertReport.designIsOriginal)
+        #expect(afterRevertReport.designWidth == 1920.0)
+        #expect(afterRevertReport.designHeight == 1080.0)
+    }
 }

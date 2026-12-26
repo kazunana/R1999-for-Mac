@@ -69,6 +69,7 @@ public struct R1999Config: Sendable, Hashable, Codable {
     public var fpsCapMode: FPSCapMode
     public var fixBackgroundDownload: Bool
     public var forceIPv4: Bool
+    public var enableMetalHUD: Bool
     public var cachedThresholdOffset: UInt64?
     public var cachedDesignOffset: UInt64?
     public var cachedUnityUUID: String?
@@ -81,6 +82,7 @@ public struct R1999Config: Sendable, Hashable, Codable {
         fpsCapMode: FPSCapMode = .default,
         fixBackgroundDownload: Bool = true,
         forceIPv4: Bool = false,
+        enableMetalHUD: Bool = false,
         cachedThresholdOffset: UInt64? = nil,
         cachedDesignOffset: UInt64? = nil,
         cachedUnityUUID: String? = nil
@@ -92,6 +94,7 @@ public struct R1999Config: Sendable, Hashable, Codable {
         self.fpsCapMode = fpsCapMode
         self.fixBackgroundDownload = fixBackgroundDownload
         self.forceIPv4 = forceIPv4
+        self.enableMetalHUD = enableMetalHUD
         self.cachedThresholdOffset = cachedThresholdOffset
         self.cachedDesignOffset = cachedDesignOffset
         self.cachedUnityUUID = cachedUnityUUID
@@ -107,6 +110,7 @@ public struct R1999Config: Sendable, Hashable, Codable {
         case fpsCapMode
         case fixBackgroundDownload
         case forceIPv4
+        case enableMetalHUD
         case cachedThresholdOffset
         case cachedDesignOffset
         case cachedUnityUUID
@@ -121,6 +125,7 @@ public struct R1999Config: Sendable, Hashable, Codable {
         self.fpsCapMode = try container.decodeIfPresent(FPSCapMode.self, forKey: .fpsCapMode) ?? .default
         self.fixBackgroundDownload = try container.decodeIfPresent(Bool.self, forKey: .fixBackgroundDownload) ?? true
         self.forceIPv4 = try container.decodeIfPresent(Bool.self, forKey: .forceIPv4) ?? false
+        self.enableMetalHUD = try container.decodeIfPresent(Bool.self, forKey: .enableMetalHUD) ?? false
         self.cachedThresholdOffset = try container.decodeIfPresent(UInt64.self, forKey: .cachedThresholdOffset)
         self.cachedDesignOffset = try container.decodeIfPresent(UInt64.self, forKey: .cachedDesignOffset)
         self.cachedUnityUUID = try container.decodeIfPresent(String.self, forKey: .cachedUnityUUID)

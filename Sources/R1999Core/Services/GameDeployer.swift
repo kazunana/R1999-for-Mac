@@ -1,9 +1,22 @@
 import Darwin
 import Foundation
 
-/// Atomically stages, injects AKInterface, signs, verifies, and swaps the custom launcher shell
-/// into a PlayCover-imported game bundle, plus provides comprehensive post-deploy verification.
+/// Summary of reversible disk-level binary patches applied to `UnityFramework` prior to ad-hoc signing.
+public struct UnityBinaryPatchSummary: Sendable, Hashable {
+    public let patchedThreshold: Bool
+    /// `true` when `WHRateThreshold` is set to `0.7537f` (letterbox removed), `false` when set to `0.01f` (original).
+    public let thresholdEnabled: Bool
+    public let patchedDesign: Bool
+    public let designWidth: Float?
+    public let designHeight: Float?
+}
+
+/// Atomically stages, patches `UnityFramework` on disk (bypassing Apple Silicon W^X `vm_protect` restrictions),
+/// injects `AKInterface`, re-signs nested `UnityFramework.framework` + outer `.app`, verifies, and swaps
+/// into a PlayCover-imported game bundle.
 public struct GameDeployer: Sendable {
+    public static let bundledConfigFilename = "r1999-config.plist"
+
     public let paths: R1999Paths
     private let runner = ProcessRunner()
     private let scanner = SignatureScanner()
@@ -13,9 +26,93 @@ public struct GameDeployer: Sendable {
         self.paths = paths
     }
 
-    /// Deploy a compiled shell binary into a PlayCover-flattened `.app` bundle using APFS clonefile
-    /// staging (`cp -cRp`), ad-hoc signing with preserved entitlements, strict verification,
-    /// and Darwin `renamex_np(..., RENAME_SWAP)` atomic replacement.
+    /// Write XML `r1999-config.plist` directly into a staged `.app` bundle (before `codesign`)
+    /// so `shell.m` can always load it via `NSBundle.mainBundle` even under macOS 27 TCC sandbox rules.
+    @discardableResult
+    public static func writeBundledConfig(_ config: R1999Config, toAppBundle appBundleURL: URL) throws -> URL {
+        let data = try ConfigStore.encodePlistData(config)
+        let destURL = appBundleURL.appendingPathComponent(Self.bundledConfigFilename)
+        try data.write(to: destURL, options: .atomic)
+        return destURL
+    }
+
+    /// Directly patch `WHRateThreshold` and `DesignWidth/DesignHeight` inside a staged `UnityFramework` binary on disk.
+    /// Completely reversible: toggling `removeLetterbox` off writes back `0.01f` (`0x72A78460 | rd`), and switching
+    /// back to `.native16x9` writes back `1920.0 × 1080.0`.
+    public static func patchUnityFrameworkOnDisk(
+        at binaryURL: URL,
+        scanReport: BinaryScanReport,
+        config: R1999Config,
+        log: LogHandler? = nil
+    ) throws -> UnityBinaryPatchSummary {
+        guard scanReport.isCompatible, let relThresholdOff = scanReport.thresholdOffset else {
+            throw R1999Error.incompatibleBinary("缺少有效的 WHRateThreshold 偏移，无法执行磁盘预补丁")
+        }
+
+        let machO = try MachOInspector().inspect(fileURL: binaryURL)
+        let handle = try FileHandle(forUpdating: binaryURL)
+        defer { try? handle.close() }
+
+        // 1. Patch WHRateThreshold movk instruction (4 bytes, little-endian)
+        let rd = (scanReport.matchedRegister ?? 9) & 0x1F
+        let desiredMovk: UInt32 = (config.removeLetterbox ? SignatureScanner.insnMovkPatched : SignatureScanner.insnMovkOrig) | rd
+        var movkLE = desiredMovk.littleEndian
+        let absThresholdOff = machO.sliceOffset + relThresholdOff
+
+        try handle.seek(toOffset: absThresholdOff)
+        let movkData = withUnsafeBytes(of: &movkLE) { Data($0) }
+        try handle.write(contentsOf: movkData)
+
+        let threshLabel = config.removeLetterbox ? "0.7537f (去黑边)" : "0.01f (原版)"
+        log?(LogLine(
+            level: .success,
+            message: String(format: "磁盘预补丁 WHRateThreshold -> %@ @ 0x%llx (w%u)", threshLabel, relThresholdOff, rd)
+        ))
+
+        // 2. Patch DesignWidth / DesignHeight (2 × Float32 = 8 bytes, little-endian)
+        var patchedDesign = false
+        var appliedW: Float?
+        var appliedH: Float?
+
+        if let relDesignOff = scanReport.designOffset, scanReport.designVerified {
+            let dims = config.effectiveDesignDimensions
+            let fw = Float(dims.width)
+            let fh = Float(dims.height)
+            var wBitsLE = fw.bitPattern.littleEndian
+            var hBitsLE = fh.bitPattern.littleEndian
+            var pairData = Data(capacity: 8)
+            withUnsafeBytes(of: &wBitsLE) { pairData.append(contentsOf: $0) }
+            withUnsafeBytes(of: &hBitsLE) { pairData.append(contentsOf: $0) }
+
+            let absDesignOff = machO.sliceOffset + relDesignOff
+            try handle.seek(toOffset: absDesignOff)
+            try handle.write(contentsOf: pairData)
+
+            patchedDesign = true
+            appliedW = fw
+            appliedH = fh
+            log?(LogLine(
+                level: .success,
+                message: String(format: "磁盘预补丁 DesignWidth/Height -> %.0f×%.0f @ 0x%llx", fw, fh, relDesignOff)
+            ))
+        } else {
+            log?(LogLine(level: .warning, message: "未解码到有效的设计分辨率地址，跳过 DesignWidth/Height 磁盘补丁"))
+        }
+
+        try handle.synchronize()
+
+        return UnityBinaryPatchSummary(
+            patchedThreshold: true,
+            thresholdEnabled: config.removeLetterbox,
+            patchedDesign: patchedDesign,
+            designWidth: appliedW,
+            designHeight: appliedH
+        )
+    }
+
+    /// Deploy a compiled shell binary + disk-level `UnityFramework` patches into a PlayCover-flattened `.app`
+    /// using APFS clonefile staging (`cp -cRp`), ad-hoc signing (`UnityFramework.framework` then outer `.app`
+    /// with preserved entitlements), strict verification, and Darwin `renamex_np(..., RENAME_SWAP)` atomic swap.
     public func deploy(
         playCoverApp: GameBundleInfo? = nil,
         preferredServer: GameServer = .cn,
@@ -57,17 +154,20 @@ public struct GameDeployer: Sendable {
             throw R1999Error.gameCurrentlyRunning
         }
 
+        let store = configStore ?? ConfigStore(paths: paths)
+        let currentConfig = (try? store.load(bundleId: targetApp.bundleId)) ?? .default
+
         // 1. Dynamic signature scan on PlayCover's UnityFramework
         log?(LogLine(level: .info, message: "正在扫描 PlayCover 游戏包 UnityFramework 特征码..."))
-        let scanReport = try scanner.scan(bundle: targetApp)
-        guard scanReport.isCompatible else {
+        let preScanReport = try scanner.scan(bundle: targetApp)
+        guard preScanReport.isCompatible else {
             throw R1999Error.incompatibleBinary(
-                "UnityFramework 特征码校验失败（state=\(scanReport.thresholdState.rawValue), hits=\(scanReport.matchCount)）"
+                "UnityFramework 特征码校验失败（state=\(preScanReport.thresholdState.rawValue), hits=\(preScanReport.matchCount)）"
             )
         }
         log?(LogLine(
             level: .success,
-            message: "特征码命中: threshold=\(scanReport.thresholdOffsetHex ?? "-") design=\(scanReport.designOffsetHex ?? "-") UUID=\(scanReport.unityUUID ?? "-")"
+            message: "特征码命中: threshold=\(preScanReport.thresholdOffsetHex ?? "-") design=\(preScanReport.designOffsetHex ?? "-") UUID=\(preScanReport.unityUUID ?? "-")"
         ))
 
         // 2. Build shell if not explicitly supplied
@@ -118,7 +218,21 @@ public struct GameDeployer: Sendable {
             log: log
         )
 
-        // 5. Ensure PlugIns/AKInterface.bundle exists inside staged bundle
+        // 5. Apply reversible disk-level UnityFramework patches BEFORE re-signing
+        //    (avoids Apple Silicon W^X `vm_protect` KERN_PROTECTION_FAILURE at runtime!)
+        let stagedUnityFrameworkDir = stagedAppURL
+            .appendingPathComponent("Frameworks", isDirectory: true)
+            .appendingPathComponent("UnityFramework.framework", isDirectory: true)
+        let stagedUnityBinary = stagedUnityFrameworkDir.appendingPathComponent("UnityFramework")
+
+        let patchSummary = try Self.patchUnityFrameworkOnDisk(
+            at: stagedUnityBinary,
+            scanReport: preScanReport,
+            config: currentConfig,
+            log: log
+        )
+
+        // 6. Ensure PlugIns/AKInterface.bundle exists inside staged bundle
         var injectedAK = false
         let stagedAKExec = stagedAppURL.appendingPathComponent("PlugIns/AKInterface.bundle/Contents/MacOS/AKInterface")
         if !fm.fileExists(atPath: stagedAKExec.path) {
@@ -141,7 +255,7 @@ public struct GameDeployer: Sendable {
             log?(LogLine(level: .success, message: "已补齐 PlugIns/AKInterface.bundle"))
         }
 
-        // 6. Preserve existing entitlements
+        // 7. Preserve existing entitlements
         var preservedEntitlements = false
         var signArgs = ["--force", "--sign", "-"]
         let entOut = try runner.run(
@@ -160,7 +274,8 @@ public struct GameDeployer: Sendable {
             log?(LogLine(level: .info, message: "已提取并保留原有 entitlements"))
         }
 
-        // 7. Copy compiled shell into staged app
+        // 8. Copy compiled shell & bundle `r1999-config.plist` inside staged app BEFORE codesign
+        //    so `shell.m` inside macOS 27's sandbox can always read it via NSBundle.mainBundle with zero TCC issues!
         let stagedExec = stagedAppURL.appendingPathComponent(targetApp.executableName)
         let tempExec = stagedAppURL.appendingPathComponent(".\(targetApp.executableName).new")
         if fm.fileExists(atPath: tempExec.path) {
@@ -170,9 +285,22 @@ public struct GameDeployer: Sendable {
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tempExec.path)
         _ = try fm.replaceItemAt(stagedExec, withItemAt: tempExec)
 
-        // 8. Ad-hoc sign & strictly verify staged bundle
+        var bundledConfig = currentConfig
+        bundledConfig.cachedThresholdOffset = preScanReport.thresholdOffset
+        bundledConfig.cachedDesignOffset = preScanReport.designOffset
+        bundledConfig.cachedUnityUUID = preScanReport.unityUUID
+        _ = try Self.writeBundledConfig(bundledConfig, toAppBundle: stagedAppURL)
+        log?(LogLine(level: .success, message: "已将配置内置写入 \(Self.bundledConfigFilename)（绕过 macOS 沙盒 TCC 限制）"))
+
+        // 9. Re-sign nested UnityFramework.framework FIRST, then outer .app, then strictly verify
+        log?(LogLine(level: .info, message: "正在重签 UnityFramework.framework 与应用包并严格校验..."))
+        try runner.runChecked(
+            executable: "/usr/bin/codesign",
+            arguments: ["--force", "--sign", "-", stagedUnityFrameworkDir.path],
+            log: log
+        )
+
         signArgs.append(stagedAppURL.path)
-        log?(LogLine(level: .info, message: "正在 ad-hoc 签名并严格校验..."))
         try runner.runChecked(
             executable: "/usr/bin/codesign",
             arguments: signArgs,
@@ -184,7 +312,16 @@ public struct GameDeployer: Sendable {
             log: log
         )
 
-        // 9. Atomic swap via Darwin renamex_np(..., RENAME_SWAP = 2)
+        // 10. Re-scan patched staged binary to capture final verified state
+        let postScanReport = (try? scanner.scanUnityFramework(
+            at: stagedUnityBinary,
+            bundle: targetApp,
+            mainExecCryptID: 0,
+            mainExecPlatform: MachOBuildVersion.platformMacCatalyst,
+            mainExecEntryOffset: (try? inspector.inspect(fileURL: stagedExec))?.entryOffset
+        )) ?? preScanReport
+
+        // 11. Atomic swap via Darwin renamex_np(..., RENAME_SWAP = 2)
         log?(LogLine(level: .info, message: "正在原子替换 PlayCover 应用包..."))
         let swapResult: Int32 = stagedAppURL.path.withCString { stageCStr in
             appURL.path.withCString { appCStr in
@@ -198,16 +335,21 @@ public struct GameDeployer: Sendable {
         }
         log?(LogLine(level: .success, message: "原子替换完成: \(appURL.path)"))
 
-        // 10. Persist cached offsets & Unity UUID in ConfigStore so shell.m hits fast-path on launch
-        let store = configStore ?? ConfigStore(paths: paths)
-        _ = try? store.updateCachedScanInfo(from: scanReport)
-        log?(LogLine(level: .success, message: "已将特征码偏移与 Unity UUID 缓存至 config.plist"))
+        // 12. Persist cached offsets/UUID & sync config.plist to BOTH host and game sandbox container
+        var updatedConfig = currentConfig
+        updatedConfig.cachedThresholdOffset = postScanReport.thresholdOffset
+        updatedConfig.cachedDesignOffset = postScanReport.designOffset
+        updatedConfig.cachedUnityUUID = postScanReport.unityUUID
+        try store.save(updatedConfig, bundleId: targetApp.bundleId)
+        log?(LogLine(level: .success, message: "已将配置与特征码缓存同步至宿主目录及游戏沙盒容器"))
 
         return DeployResult(
             bundle: targetApp,
-            scanReport: scanReport,
+            scanReport: postScanReport,
             injectedAKInterface: injectedAK,
-            preservedEntitlements: preservedEntitlements
+            preservedEntitlements: preservedEntitlements,
+            patchedThresholdOnDisk: patchSummary.patchedThreshold,
+            patchedDesignOnDisk: patchSummary.patchedDesign
         )
     }
 
@@ -236,10 +378,16 @@ public struct GameDeployer: Sendable {
             let report = try scanner.scan(bundle: targetApp)
             scanReport = report
             if report.isCompatible {
+                let dimsText: String
+                if let w = report.designWidth, let h = report.designHeight {
+                    dimsText = String(format: "%.0f×%.0f", w, h)
+                } else {
+                    dimsText = "-"
+                }
                 checks.append(DeployCheckItem(
                     id: "unity-signature",
                     title: "UnityFramework 特征码",
-                    detail: "匹配成功 (\(report.thresholdState.rawValue), threshold=\(report.thresholdOffsetHex ?? "-"), design=\(report.designOffsetHex ?? "-"))",
+                    detail: "匹配成功 (\(report.thresholdState.rawValue), threshold=\(report.thresholdOffsetHex ?? "-"), design=\(report.designOffsetHex ?? "-") [\(dimsText)])",
                     status: .passed
                 ))
             } else {

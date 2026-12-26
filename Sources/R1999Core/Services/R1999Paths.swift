@@ -15,7 +15,7 @@ public struct R1999Paths: Sendable {
 
     public static let `default` = R1999Paths()
 
-    /// `~/Library/Application Support/R1999Mac` (must match `kSupportRelDir` in `shell/shell.m`).
+    /// `~/Library/Application Support/R1999Mac` (host-side config/build/log directory).
     public var supportDirectory: URL {
         homeDirectory
             .appendingPathComponent("Library", isDirectory: true)
@@ -36,6 +36,34 @@ public struct R1999Paths: Sendable {
     /// `~/Library/Application Support/R1999Mac/build`
     public var buildCacheDirectory: URL {
         supportDirectory.appendingPathComponent("build", isDirectory: true)
+    }
+
+    /// `~/Library/Containers/<bundleId>/Data` (PlayCover macCatalyst sandbox home directory).
+    public func containerDataDirectory(bundleId: String) -> URL {
+        homeDirectory
+            .appendingPathComponent("Library", isDirectory: true)
+            .appendingPathComponent("Containers", isDirectory: true)
+            .appendingPathComponent(bundleId, isDirectory: true)
+            .appendingPathComponent("Data", isDirectory: true)
+    }
+
+    /// `~/Library/Containers/<bundleId>/Data/Library/Application Support/R1999Mac`
+    /// This is where `shell/shell.m` resolves `NSHomeDirectory()/Library/Application Support/R1999Mac` inside PlayCover's sandbox.
+    public func containerSupportDirectory(bundleId: String) -> URL {
+        containerDataDirectory(bundleId: bundleId)
+            .appendingPathComponent("Library", isDirectory: true)
+            .appendingPathComponent("Application Support", isDirectory: true)
+            .appendingPathComponent("R1999Mac", isDirectory: true)
+    }
+
+    /// `~/Library/Containers/<bundleId>/Data/Library/Application Support/R1999Mac/config.plist`
+    public func containerConfigPlistURL(bundleId: String) -> URL {
+        containerSupportDirectory(bundleId: bundleId).appendingPathComponent("config.plist")
+    }
+
+    /// `~/Library/Containers/<bundleId>/Data/Library/Application Support/R1999Mac/shell-last-run.log`
+    public func containerShellLastRunLogURL(bundleId: String) -> URL {
+        containerSupportDirectory(bundleId: bundleId).appendingPathComponent("shell-last-run.log")
     }
 
     /// `~/Library/Containers/io.playcover.PlayCover`

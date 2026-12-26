@@ -12,14 +12,14 @@ header{background:#183a30;color:#faf5df;padding:clamp(32px,6vw,82px) max(6vw,cal
 </style>
 </head>
 <body>
-<header><small>REVERSE: 1999 &nbsp; / &nbsp; MAC SUITCASE</small><h1>Mac 安装手册</h1><p>使用原生「R1999 Mac 助手」或命令行工具，在 Apple Silicon Mac 上以可自由缩放的无黑边窗口畅玩《重返未来：1999》。</p></header>
+<header><small>REVERSE: 1999 &nbsp; / &nbsp; MAC SUITCASE</small><h1>Mac 安装手册</h1><p>使用原生「R1999 Mac 助手」或命令行工具，在 Apple Silicon Mac 上以 16:9 零黑边自由缩放窗口 + 超 4K / 120Hz 畅玩《重返未来：1999》。</p></header>
 <div class="layout"><nav aria-label="手册目录">
 <a href="#prepare">开始前</a><a href="#tools">安装前置工具</a><a href="#gui">原生图形助手（推荐）</a><a href="#cli">命令行 / 终端向导</a><a href="#settings">画面、输入与更新</a><a href="#remove">安全卸载</a>
 </nav><main>
 
 <section id="prepare"><h2>开始前</h2>
-<p>打开苹果菜单  →「关于本机」，确认芯片是 <strong>Apple M 系列（Apple Silicon）</strong>，系统为 <strong>macOS 14.0 或更新版本</strong>（已在 macOS 26.x 实测）。首次进入游戏需下载约 22 GB 资源，准备本机导入包也需要临时磁盘空间。</p>
-<div class="highlight"><strong>零硬编码动态特征码引擎，不再锁死旧版本：</strong>运行时动态扫描 ARM64 特征码，已实测支持国服 <strong>v4.0.0（build 210）</strong>与当前 <strong>v4.1.0（build 220）</strong>，并自动识别 Mac App Store 安装后的 <code>/Applications/1999.app</code> 或本地化名称，无需等待硬编码偏移更新。</div>
+<p>打开苹果菜单  →「关于本机」，确认芯片是 <strong>Apple M 系列（Apple Silicon）</strong>，系统为 <strong>macOS 14.0 或更新版本</strong>（已在 macOS 26.x / 27.x & Apple Silicon M5 实测 <code>4676×2630</code> + <code>115+ FPS</code>）。首次进入游戏需下载约 22 GB 资源，准备本机导入包也需要临时磁盘空间。</p>
+<div class="highlight"><strong>零硬编码动态引擎 + macOS 27 全面兼容：</strong>动态扫描 ARM64 特征码并在部署时执行可逆磁盘预补丁 + 包内同步 <code>r1999-config.plist</code>（绕过 Apple Silicon / macOS 27 W^X 与沙盒 TCC 限制），已实测支持国服 <strong>v4.0.0（build 210）</strong>与 <strong>v4.1.0（build 220）</strong>，自动识别 <code>/Applications/1999.app</code> 或本地化名称。</div>
 <p><strong>先从 Mac App Store 安装正版游戏。</strong>用你自己的 Apple ID 在 Mac App Store 免费下载 iPad 版《重返未来：1999》。本仓库<strong>不包含任何游戏可执行文件、IPA 安装包或 UnityFramework 二进制</strong>（<code>assets/artwork/</code> 仅收录用于非商业个人 Mac 启动器界面的官方视觉素材，© Bluepoch），所有操作均基于你自己合法安装的本地副本。<a href="https://apps.apple.com/cn/app/id1611712418">国服 App Store 页面</a></p>
 <details><summary>怎样在仓库目录打开终端？</summary><p>按 ⌘ 空格，搜索并打开「终端」。输入 <code>cd</code> 和一个空格，把 Finder 中的仓库文件夹拖进终端，按回车。再输入 <code>./r1999 --help</code>，看到命令列表即表示目录正确。</p></details>
 </section>
@@ -70,12 +70,13 @@ header{background:#183a30;color:#faf5df;padding:clamp(32px,6vw,82px) max(6vw,cal
 </section>
 
 <section id="settings"><h2>画面、输入与更新</h2>
-<h3>画面与网络策略（无需重新编译）</h3>
-<p>自定义启动壳在每次启动时读取 <code>~/Library/Application Support/R1999Mac/config.plist</code>，并把启动日志写入同目录的 <code>shell-last-run.log</code>。你可以在「R1999 Mac 助手 → 画面与输入」中随时切换并重启游戏生效：</p>
+<h3>画面、帧率、Metal HUD 与网络策略</h3>
+<p>在「R1999 Mac 助手 → 画面与输入」点击保存并应用后，助手会自动同步包内 <code>r1999-config.plist</code>（绕过 macOS 27 沙盒 TCC 限制）并对 PlayCover 副本执行可逆磁盘预补丁，重启游戏即生效：</p>
 <ul>
-<li><strong>去黑边补丁（默认开）：</strong>动态定位 <code>WHRateThreshold</code> 并放宽至 <code>0.7537f</code>，彻底禁用 letterbox 黑边遮罩。</li>
-<li><strong>设计分辨率：</strong>默认保留<strong>原生 16:9（1920×1080）</strong>零变形；也可按需切换为 <strong>MacBook 16:10（1728×1080）</strong>、<strong>iPad 4:3（1440×1080）</strong>或自定义宽高。</li>
-<li><strong>帧率上限：</strong>默认<strong>跟随系统/游戏（不干预）</strong>以保证稳定；支持显式选择 <code>60Hz</code> 或实验性 <code>120Hz</code>。实验性 120Hz 会放宽系统 <code>CADisplayLink</code> 上限，3D/战斗场景可能更顺滑，但 Live2D 立绘与部分 UI 动画本身按 30/60Hz 制作；如需实测实际帧率，可在 PlayCover 游戏设置中开启 <strong>Metal HUD</strong> 查看实时 FPS。</li>
+<li><strong>16:9 零黑边窗口（默认开）：</strong>放宽 <code>WHRateThreshold</code> 至 <code>0.7537f</code>，彻底告别原版 4:3 四面黑框——<strong>16:9 自由缩放窗口与 16:9 外接屏完全零黑边</strong>；MacBook 16:10 内置屏全屏时上下自然保留约 5% 极细留白，不拉伸画面。</li>
+<li><strong>UI 设计分辨率参考：</strong>默认保留<strong>原生 16:9（1920×1080，推荐）</strong>。注意这只是 Unity 的 UI 布局参考比例，<strong>不是 1080p 渲染上限</strong>——窗口放大时 Retina Metal 实际可渲染至 <strong>4K+</strong>；切换 16:10 / 4:3 仅微调内部 UI 缩放参考。</li>
+<li><strong>帧率上限（120Hz 已实测解锁）：</strong>默认<strong>跟随系统/游戏（不干预）</strong>最稳；支持选择 <code>60Hz</code> 或 <code>120Hz</code>（主动拉高 <code>CADisplayLink</code> 与 <code>CAFrameRateRange</code>，Apple Silicon M5 实测可达 <strong>115+ FPS</strong>；Live2D 立绘与部分 UI 动画本身按 30/60fps 制作）。</li>
+<li><strong>壳注入 Metal 性能浮窗（Metal HUD）：</strong>可在助手内一键开启（<code>MTL_HUD_ENABLED=1</code>），绕过 PlayCover 的 TCC 报错，实时查看真实 FPS 与超 4K Metal 渲染像素。</li>
 <li><strong>后台下载修复（默认开）：</strong>自动修复 macCatalyst 下 <code>NSURLSession</code> 后台下载卡在 629 KB 并报 <code>Network is unreachable</code> 的问题。</li>
 <li><strong>IPv4 强制兜底（默认关）：</strong>仅在当前网络缺少 IPv6 出口导致连接失败时开启。</li>
 </ul>

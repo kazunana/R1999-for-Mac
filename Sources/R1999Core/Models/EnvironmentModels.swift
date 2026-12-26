@@ -202,6 +202,8 @@ public struct BinaryScanReport: Sendable, Hashable, Codable {
     public let designWidth: Float?
     public let designHeight: Float?
     public let designVerified: Bool
+    /// `true` when the decoded DesignWidth/DesignHeight match the unpatched 1920×1080 default.
+    public let designIsOriginal: Bool
     public let scannedBundle: GameBundleInfo?
 
     public init(
@@ -222,6 +224,7 @@ public struct BinaryScanReport: Sendable, Hashable, Codable {
         designWidth: Float?,
         designHeight: Float?,
         designVerified: Bool,
+        designIsOriginal: Bool? = nil,
         scannedBundle: GameBundleInfo? = nil
     ) {
         self.binaryPath = binaryPath
@@ -241,6 +244,13 @@ public struct BinaryScanReport: Sendable, Hashable, Codable {
         self.designWidth = designWidth
         self.designHeight = designHeight
         self.designVerified = designVerified
+        if let designIsOriginal {
+            self.designIsOriginal = designIsOriginal
+        } else if let dw = designWidth, let dh = designHeight {
+            self.designIsOriginal = (1900.0...1940.0).contains(dw) && (1060.0...1100.0).contains(dh)
+        } else {
+            self.designIsOriginal = false
+        }
         self.scannedBundle = scannedBundle
     }
 
@@ -358,6 +368,8 @@ public struct DeployResult: Sendable, Hashable {
     public let scanReport: BinaryScanReport
     public let injectedAKInterface: Bool
     public let preservedEntitlements: Bool
+    public let patchedThresholdOnDisk: Bool
+    public let patchedDesignOnDisk: Bool
     public let deployedAt: Date
 
     public init(
@@ -365,12 +377,16 @@ public struct DeployResult: Sendable, Hashable {
         scanReport: BinaryScanReport,
         injectedAKInterface: Bool,
         preservedEntitlements: Bool,
+        patchedThresholdOnDisk: Bool = false,
+        patchedDesignOnDisk: Bool = false,
         deployedAt: Date = Date()
     ) {
         self.bundle = bundle
         self.scanReport = scanReport
         self.injectedAKInterface = injectedAKInterface
         self.preservedEntitlements = preservedEntitlements
+        self.patchedThresholdOnDisk = patchedThresholdOnDisk
+        self.patchedDesignOnDisk = patchedDesignOnDisk
         self.deployedAt = deployedAt
     }
 }

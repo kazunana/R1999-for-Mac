@@ -120,7 +120,9 @@ public final class AppViewModel: ObservableObject {
     @Published public var snapshot: EnvironmentSnapshot?
     @Published public var scanReport: BinaryScanReport?
     @Published public var deployCheck: DeployCheckResult?
+    @Published public var deployedBundledConfig: R1999Config?
     @Published public var lastShellLog: String = ""
+    @Published public var latestShellLogURL: URL?
     @Published public var logs: [LogLine] = []
 
     // MARK: - Wizard State
@@ -188,6 +190,38 @@ public final class AppViewModel: ObservableObject {
         deployCheck?.isHealthy == true
     }
 
+    /// True when PlayCover is imported and either the on-disk UnityFramework bytes OR the
+    /// bundled `r1999-config.plist` inside the game `.app` differ from the user's current `R1999Config`.
+    public var needsDiskPatchApply: Bool {
+        guard isPlayCoverImported else {
+            return false
+        }
+        if let rep = scanReport, rep.isCompatible {
+            let thresholdMatches = (config.removeLetterbox && rep.thresholdState == .patched)
+                || (!config.removeLetterbox && rep.thresholdState == .original)
+            let target = config.effectiveDesignDimensions
+            let curW = Double(rep.designWidth ?? 0)
+            let curH = Double(rep.designHeight ?? 0)
+            let designMatches = rep.designOffset == nil
+                || (abs(curW - target.width) < 1.0 && abs(curH - target.height) < 1.0)
+            if !thresholdMatches || !designMatches {
+                return true
+            }
+        }
+        guard let deployed = deployedBundledConfig else {
+            return true
+        }
+        let curDims = config.effectiveDesignDimensions
+        let depDims = deployed.effectiveDesignDimensions
+        return deployed.removeLetterbox != config.removeLetterbox
+            || abs(depDims.width - curDims.width) >= 1.0
+            || abs(depDims.height - curDims.height) >= 1.0
+            || deployed.fpsCapMode != config.fpsCapMode
+            || deployed.enableMetalHUD != config.enableMetalHUD
+            || deployed.fixBackgroundDownload != config.fixBackgroundDownload
+            || deployed.forceIPv4 != config.forceIPv4
+    }
+
     public var recommendedWizardStep: WizardStep {
         if isPlayCoverImported {
             return .deployAndLaunch
@@ -252,17 +286,20 @@ public final class AppViewModel: ObservableObject {
 
         let result = await Task.detached(priority: .userInitiated) { () -> RefreshPayload in
             let snap = detector.detect(preferredServer: .cn)
-            let cfg = (try? configStore.load()) ?? .default
             let bundleId = snap.activeGame?.bundleId ?? GameServer.cn.bundleId
+            let cfg = (try? configStore.load(bundleId: bundleId)) ?? .default
             let pcSettings = (try? playCoverManager.loadSettings(for: bundleId)) ?? .recommendedNative
-            let shellLog = configStore.readLastShellLog() ?? ""
+            let shellLogURL = configStore.latestShellLogURL(bundleId: bundleId)
+            let shellLog = configStore.readLastShellLog(bundleId: bundleId) ?? ""
             let cleanup = uninstaller.inspectCleanupItems()
             let cachedIPA = Self.findLatestCachedIPA(in: buildCacheDir)
 
             var report: BinaryScanReport?
             var check: DeployCheckResult?
+            var bundledCfg: R1999Config?
 
             if let pcGame = snap.playCoverGame {
+                bundledCfg = configStore.loadBundledConfig(from: pcGame.bundlePath)
                 check = try? deployer.verify(
                     playCoverApp: pcGame,
                     preferredServer: pcGame.server,
@@ -276,10 +313,12 @@ public final class AppViewModel: ObservableObject {
             return RefreshPayload(
                 snapshot: snap,
                 config: cfg,
+                deployedBundledConfig: bundledCfg,
                 playCoverSettings: pcSettings,
                 scanReport: report,
                 deployCheck: check,
                 shellLog: shellLog,
+                shellLogURL: shellLogURL,
                 cleanupItems: cleanup,
                 cachedIPA: cachedIPA
             )
@@ -288,11 +327,13 @@ public final class AppViewModel: ObservableObject {
         suppressConfigAutoSave = true
         self.snapshot = result.snapshot
         self.config = result.config
+        self.deployedBundledConfig = result.deployedBundledConfig
         self.playCoverSettings = result.playCoverSettings
         self.playCoverSettingsDirty = false
         self.scanReport = result.scanReport
         self.deployCheck = result.deployCheck
         self.lastShellLog = result.shellLog
+        self.latestShellLogURL = result.shellLogURL
         self.cleanupItems = result.cleanupItems
         if let ipa = result.cachedIPA {
             self.lastPreparedIPAURL = ipa
@@ -338,16 +379,38 @@ public final class AppViewModel: ObservableObject {
 
     // MARK: - Reactive Config Persistence
 
-    public func persistConfigChange() {
+    public func persistConfigChange(requiresDiskRepatch: Bool = false) {
         guard !suppressConfigAutoSave else { return }
         do {
-            try configStore.save(config)
-            appendLog(.success, "已保存运行配置至 config.plist（重启游戏生效）")
-            showBanner(.success, title: "画面与网络配置已保存", detail: "新配置将在下次启动游戏时由启动壳自动读取。")
+            try configStore.save(config, bundleId: activeBundleId)
+            appendLog(.success, "已保存运行配置至本机 config.plist")
+            if requiresDiskRepatch && isPlayCoverImported {
+                showBanner(
+                    .warning,
+                    title: "设置已暂存（请点击应用到游戏）",
+                    detail: "点击「保存并应用到游戏（重签部署）」将配置内嵌至游戏包并完成 UnityFramework 预补丁（约 2 秒），绕过 macOS 沙盒 TCC 限制。"
+                )
+            } else {
+                showBanner(.success, title: "配置已保存", detail: "请点击「保存并应用到游戏」写入游戏包内生效。")
+            }
         } catch {
             appendLog(.error, "保存配置失败：\(error.localizedDescription)")
             showBanner(.danger, title: "保存配置失败", detail: error.localizedDescription)
         }
+    }
+
+    public func saveAndApplyDisplayPatch() {
+        guard !isBusy else { return }
+        let bundleId = activeBundleId
+        do {
+            try configStore.save(config, bundleId: bundleId)
+            appendLog(.success, "已同步最新画面配置，准备对 UnityFramework 执行磁盘预补丁与重签部署...")
+        } catch {
+            appendLog(.error, "保存配置失败：\(error.localizedDescription)")
+            showBanner(.danger, title: "保存配置失败", detail: error.localizedDescription)
+            return
+        }
+        deployToPlayCover(configureNativeControls: false, ensureShortcut: false)
     }
 
     public func applyControlMode(_ mode: PlayCoverControlMode) {
@@ -417,6 +480,7 @@ public final class AppViewModel: ObservableObject {
         let cfgStore = self.configStore
         let targetApp = self.snapshot?.playCoverGame
         let playTools = self.snapshot?.playToolsDirectoryURL
+        let currentConfig = self.config
 
         runTask(title: "正在编译并原子部署启动壳至 PlayCover...") { [weak self] logHandler in
             let res = try deployer.deploy(
@@ -427,9 +491,29 @@ public final class AppViewModel: ObservableObject {
                 log: logHandler
             )
 
-            if configureNativeControls {
-                _ = try pcMgr.setControlMode(.native, for: res.bundle.bundleId)
-                logHandler(LogLine(level: .success, message: "已自动配置 PlayCover 原生键鼠模式（修复登录框输入）"))
+            // Sync PlayCover window dimensions & resolution=6 (free resizable) to match current design resolution mode
+            do {
+                var pcSettings = (try? pcMgr.loadSettings(for: res.bundle.bundleId)) ?? .recommendedNative
+                pcSettings.syncForDesignMode(
+                    currentConfig.designResolutionMode,
+                    customWidth: currentConfig.customDesignWidth,
+                    customHeight: currentConfig.customDesignHeight
+                )
+                if configureNativeControls {
+                    pcSettings.keymapping = false
+                    pcSettings.noKMOnInput = true
+                    pcSettings.enableScrollWheel = true
+                }
+                try pcMgr.saveSettings(pcSettings, for: res.bundle.bundleId)
+                logHandler(LogLine(
+                    level: .success,
+                    message: "已同步 PlayCover 窗口尺寸：\(pcSettings.windowWidth)×\(pcSettings.windowHeight) (resolution=\(pcSettings.resolution), aspectRatio=\(pcSettings.aspectRatio))"
+                ))
+                if configureNativeControls {
+                    logHandler(LogLine(level: .success, message: "已自动配置 PlayCover 原生键鼠模式（修复登录框输入）"))
+                }
+            } catch {
+                logHandler(LogLine(level: .warning, message: "PlayCover 窗口设置写入失败：\(error.localizedDescription)"))
             }
 
             if ensureShortcut {
@@ -445,7 +529,7 @@ public final class AppViewModel: ObservableObject {
                 self?.showBanner(
                     .success,
                     title: "启动壳部署并校验通过",
-                    detail: "已原子替换至 \(res.bundle.versionSummary)，动态偏移 \(res.scanReport.thresholdOffsetHex ?? "-") 已写入缓存。"
+                    detail: "已原子替换至 \(res.bundle.versionSummary)，动态偏移 \(res.scanReport.thresholdOffsetHex ?? "-") 与 PlayCover 窗口尺寸已同步。"
                 )
             }
         }
@@ -756,10 +840,12 @@ public final class AppViewModel: ObservableObject {
 private struct RefreshPayload: Sendable {
     let snapshot: EnvironmentSnapshot
     let config: R1999Config
+    let deployedBundledConfig: R1999Config?
     let playCoverSettings: PlayCoverSettings
     let scanReport: BinaryScanReport?
     let deployCheck: DeployCheckResult?
     let shellLog: String
+    let shellLogURL: URL?
     let cleanupItems: [CleanupItem]
     let cachedIPA: URL?
 }

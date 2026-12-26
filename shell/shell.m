@@ -1,5 +1,5 @@
 /*
- * shell.m —— 重返未来:1999 (macCatalyst / PlayCover) 自定义启动壳 v2.0
+ * shell.m —— 重返未来:1999 (macCatalyst / PlayCover) 自定义启动壳
  *
  * 核心能力：
  *   1) 动态特征码扫描 UnityFramework（无需硬编码偏移，跨 4.0 / 4.1+ / 多区服自动适配）
@@ -35,13 +35,16 @@
 #import <mach-o/loader.h>
 #import <mach-o/ldsyms.h>
 #import <netdb.h>
+#import <pwd.h>
 #import <sys/socket.h>
 #import <sys/stat.h>
+#import <math.h>
 #import <stdio.h>
 #import <stdlib.h>
 #import <stdarg.h>
 #import <stdint.h>
 #import <string.h>
+#import <unistd.h>
 
 /* ============================ 常量 ============================ */
 
@@ -53,10 +56,10 @@
 #define R1999_INSN_STR_MASK      0xFFFFFC1FU
 #define R1999_INSN_STR_OFF8      0xB9000800U   /* str  wRd, [xRn, #8]        */
 
-#define R1999_DESIGN_W_MIN       1900.0f
-#define R1999_DESIGN_W_MAX       1940.0f
-#define R1999_DESIGN_H_MIN       1060.0f
-#define R1999_DESIGN_H_MAX       1100.0f
+#define R1999_DESIGN_W_MIN       640.0f
+#define R1999_DESIGN_W_MAX       7680.0f
+#define R1999_DESIGN_H_MIN       480.0f
+#define R1999_DESIGN_H_MAX       4320.0f
 
 #define R1999_PROT_RWX           (VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE | VM_PROT_COPY)
 #define R1999_PROT_RX            (VM_PROT_READ | VM_PROT_EXECUTE)
@@ -77,6 +80,7 @@ typedef struct {
     NSInteger fpsCap; /* 0 = 不干预, 60 / 120 = 限制上限 */
     BOOL fixBackgroundDownload;
     BOOL forceIPv4;
+    BOOL enableMetalHUD;
     uint64_t cachedThresholdOffset;
     uint64_t cachedDesignOffset;
     char cachedUnityUUID[40];
@@ -128,10 +132,60 @@ static void r1999_load_config(void)
     gConfig.fpsCap = 0;                    /* 默认不干预帧率，稳定优先 */
     gConfig.fixBackgroundDownload = YES;
     gConfig.forceIPv4 = NO;
+    gConfig.enableMetalHUD = NO;
 
-    NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:kSupportRelDir];
-    NSString *cfgPath = [dir stringByAppendingPathComponent:@"config.plist"];
-    NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:cfgPath];
+    /* 配置读取优先级：
+     *   1) 沙盒容器内覆写 (NSHomeDirectory()/Library/Application Support/R1999Mac/config.plist)
+     *   2) 随 .app 打包的配置 (r1999-config.plist，macOS 27 沙盒下无 TCC 限制；若二者均存在且打包文件更新则优先)
+     *   3) 宿主机目录兜底 (getpwuid(getuid())->pw_dir/Library/Application Support/R1999Mac/config.plist) */
+    NSString *homeDir = NSHomeDirectory();
+    NSString *dir = [homeDir stringByAppendingPathComponent:kSupportRelDir];
+    NSString *sandboxPath = [dir stringByAppendingPathComponent:@"config.plist"];
+    NSDictionary *sandboxDict = [NSDictionary dictionaryWithContentsOfFile:sandboxPath];
+
+    NSString *bundledPath = [[NSBundle mainBundle] pathForResource:@"r1999-config" ofType:@"plist"];
+    if (bundledPath == nil) {
+        NSString *bundleDir = [[NSBundle mainBundle] bundlePath];
+        if (bundleDir.length > 0) {
+            bundledPath = [bundleDir stringByAppendingPathComponent:@"r1999-config.plist"];
+        }
+    }
+    NSDictionary *bundledDict = (bundledPath.length > 0)
+        ? [NSDictionary dictionaryWithContentsOfFile:bundledPath]
+        : nil;
+
+    NSString *cfgPath = sandboxPath;
+    NSDictionary *dict = sandboxDict;
+    if (sandboxDict != nil && bundledDict != nil) {
+        struct stat sbSandbox, sbBundled;
+        if (stat(sandboxPath.fileSystemRepresentation, &sbSandbox) == 0 &&
+            stat(bundledPath.fileSystemRepresentation, &sbBundled) == 0 &&
+            (sbBundled.st_mtimespec.tv_sec > sbSandbox.st_mtimespec.tv_sec ||
+             (sbBundled.st_mtimespec.tv_sec == sbSandbox.st_mtimespec.tv_sec &&
+              sbBundled.st_mtimespec.tv_nsec > sbSandbox.st_mtimespec.tv_nsec))) {
+            cfgPath = bundledPath;
+            dict = bundledDict;
+        }
+    } else if (dict == nil && bundledDict != nil) {
+        cfgPath = bundledPath;
+        dict = bundledDict;
+    }
+
+    if (dict == nil) {
+        struct passwd *pw = getpwuid(getuid());
+        if (pw != NULL && pw->pw_dir != NULL && pw->pw_dir[0] != '\0') {
+            NSString *realHome = [NSString stringWithUTF8String:pw->pw_dir];
+            if (realHome != nil && ![realHome isEqualToString:homeDir]) {
+                NSString *fallbackPath = [[realHome stringByAppendingPathComponent:kSupportRelDir]
+                                          stringByAppendingPathComponent:@"config.plist"];
+                NSDictionary *fallbackDict = [NSDictionary dictionaryWithContentsOfFile:fallbackPath];
+                if (fallbackDict != nil) {
+                    cfgPath = fallbackPath;
+                    dict = fallbackDict;
+                }
+            }
+        }
+    }
     if (dict != nil) {
         r1999_log("[r1999shell] 已加载配置: %s\n", cfgPath.fileSystemRepresentation);
 
@@ -143,6 +197,9 @@ static void r1999_load_config(void)
         }
         if (dict[@"forceIPv4"] != nil) {
             gConfig.forceIPv4 = [dict[@"forceIPv4"] boolValue];
+        }
+        if (dict[@"enableMetalHUD"] != nil) {
+            gConfig.enableMetalHUD = [dict[@"enableMetalHUD"] boolValue];
         }
 
         NSString *resMode = dict[@"designResolutionMode"];
@@ -205,16 +262,21 @@ static void r1999_load_config(void)
             gConfig.fpsCap = (NSInteger)v;
         }
     }
+    const char *envMetalHUD = getenv("R1999_METAL_HUD");
+    if (envMetalHUD != NULL && strcmp(envMetalHUD, "1") == 0) {
+        gConfig.enableMetalHUD = YES;
+    }
 
     gForceIPv4 = gConfig.forceIPv4;
-    r1999_log("[r1999shell] 策略: removeLetterbox=%d designOverride=%d(%.0fx%.0f) fpsCap=%ld bgDownloadFix=%d forceIPv4=%d\n",
+    r1999_log("[r1999shell] 策略: removeLetterbox=%d designOverride=%d(%.0fx%.0f) fpsCap=%ld bgDownloadFix=%d forceIPv4=%d metalHUD=%d\n",
               gConfig.removeLetterbox,
               gConfig.overrideDesignResolution,
               gConfig.designWidth,
               gConfig.designHeight,
               (long)gConfig.fpsCap,
               gConfig.fixBackgroundDownload,
-              gConfig.forceIPv4);
+              gConfig.forceIPv4,
+              gConfig.enableMetalHUD);
 }
 
 /* ====================== 1) 可选 IPv4 兜底 interpose ====================== */
@@ -285,6 +347,13 @@ static void r1999_hook_background_session(void)
 
 /* ====================== 3) 可选 CADisplayLink 帧率 hook ====================== */
 
+/* 与 QuartzCore 的 CAFrameRateRange 二进制完全一致（ARM64 HFA: s0/s1/s2） */
+typedef struct {
+    float minimum;
+    float maximum;
+    float preferred;
+} R1999FrameRateRange;
+
 static void r1999_hook_displaylink(void)
 {
     if (gConfig.fpsCap <= 0) {
@@ -294,30 +363,127 @@ static void r1999_hook_displaylink(void)
 
     Class cls = NSClassFromString(@"CADisplayLink");
     if (cls == Nil) {
+        dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", RTLD_LAZY | RTLD_GLOBAL);
+        cls = NSClassFromString(@"CADisplayLink");
+    }
+    if (cls == Nil) {
         r1999_log("[r1999shell] CADisplayLink 不存在，跳过帧率 hook\n");
         return;
     }
 
-    SEL sel = sel_registerName("setPreferredFramesPerSecond:");
-    Method m = class_getInstanceMethod(cls, sel);
-    if (m == NULL) {
-        r1999_log("[r1999shell] 找不到 setPreferredFramesPerSecond:，跳过帧率 hook\n");
-        return;
+    NSInteger cap = gConfig.fpsCap;
+    SEL fpsSel = sel_registerName("setPreferredFramesPerSecond:");
+    SEL rangeSel = sel_registerName("setPreferredFrameRateRange:");
+    SEL createSel = sel_registerName("displayLinkWithTarget:selector:");
+
+    BOOL hookedFPS = NO;
+    BOOL hookedRange = NO;
+    BOOL hookedCreate = NO;
+
+    IMP origFPS = NULL;
+    IMP origRange = NULL;
+
+    Method mFPS = class_getInstanceMethod(cls, fpsSel);
+    if (mFPS != NULL) {
+        origFPS = method_getImplementation(mFPS);
+        id fpsBlock = ^(id selfObj, NSInteger fps) {
+            NSInteger target = fps;
+            if (cap == 120) {
+                if (fps <= 0 || fps >= 24) {
+                    target = 120;
+                }
+            } else if (cap == 60) {
+                if (fps <= 0 || fps > 60) {
+                    target = 60;
+                }
+            } else if (target <= 0 || target > cap) {
+                target = cap;
+            }
+
+            static BOOL loggedFPS = NO;
+            if (!loggedFPS) {
+                loggedFPS = YES;
+                r1999_log("[r1999shell] CADisplayLink setPreferredFramesPerSecond: %ld -> %ld\n",
+                          (long)fps, (long)target);
+            }
+            ((void (*)(id, SEL, NSInteger))origFPS)(selfObj, fpsSel, target);
+        };
+        method_setImplementation(mFPS, imp_implementationWithBlock(fpsBlock));
+        hookedFPS = YES;
     }
 
-    IMP orig = method_getImplementation(m);
-    NSInteger cap = gConfig.fpsCap;
+    Method mRange = class_getInstanceMethod(cls, rangeSel);
+    if (mRange != NULL) {
+        origRange = method_getImplementation(mRange);
+        id rangeBlock = ^(id selfObj, R1999FrameRateRange range) {
+            R1999FrameRateRange target = range;
+            if (cap == 120) {
+                target.minimum = 60.0f;
+                target.maximum = 120.0f;
+                target.preferred = 120.0f;
+            } else if (cap == 60) {
+                if (target.maximum <= 0.0f || target.maximum > 60.0f) {
+                    target.maximum = 60.0f;
+                }
+                if (target.preferred <= 0.0f || target.preferred > target.maximum) {
+                    target.preferred = target.maximum;
+                }
+                if (target.minimum > target.maximum) {
+                    target.minimum = target.maximum;
+                }
+            }
 
-    id block = ^(id selfObj, NSInteger fps) {
-        NSInteger target = fps;
-        if (target <= 0 || target > cap) {
-            target = cap;
-        }
-        ((void (*)(id, SEL, NSInteger))orig)(selfObj, sel, target);
-    };
+            static BOOL loggedRange = NO;
+            if (!loggedRange) {
+                loggedRange = YES;
+                r1999_log("[r1999shell] CADisplayLink setPreferredFrameRateRange: {%.0f, %.0f, %.0f} -> {%.0f, %.0f, %.0f}\n",
+                          range.minimum, range.maximum, range.preferred,
+                          target.minimum, target.maximum, target.preferred);
+            }
+            ((void (*)(id, SEL, R1999FrameRateRange))origRange)(selfObj, rangeSel, target);
+        };
+        method_setImplementation(mRange, imp_implementationWithBlock(rangeBlock));
+        hookedRange = YES;
+    }
 
-    method_setImplementation(m, imp_implementationWithBlock(block));
-    r1999_log("[r1999shell] CADisplayLink 帧率上限 -> %ld\n", (long)cap);
+    Method mCreate = class_getClassMethod(cls, createSel);
+    if (mCreate != NULL) {
+        IMP origCreate = method_getImplementation(mCreate);
+        id createBlock = ^id(id selfCls, id target, SEL selector) {
+            id link = ((id (*)(id, SEL, id, SEL))origCreate)(selfCls, createSel, target, selector);
+            if (link != nil && cap == 120) {
+                static BOOL loggedCreate = NO;
+                if ([link respondsToSelector:rangeSel]) {
+                    R1999FrameRateRange r = { 60.0f, 120.0f, 120.0f };
+                    if (origRange != NULL) {
+                        ((void (*)(id, SEL, R1999FrameRateRange))origRange)(link, rangeSel, r);
+                    } else {
+                        ((void (*)(id, SEL, R1999FrameRateRange))objc_msgSend)(link, rangeSel, r);
+                    }
+                    if (!loggedCreate) {
+                        loggedCreate = YES;
+                        r1999_log("[r1999shell] CADisplayLink 创建即预设 range={60, 120, 120}\n");
+                    }
+                } else if ([link respondsToSelector:fpsSel]) {
+                    if (origFPS != NULL) {
+                        ((void (*)(id, SEL, NSInteger))origFPS)(link, fpsSel, 120);
+                    } else {
+                        ((void (*)(id, SEL, NSInteger))objc_msgSend)(link, fpsSel, 120);
+                    }
+                    if (!loggedCreate) {
+                        loggedCreate = YES;
+                        r1999_log("[r1999shell] CADisplayLink 创建即预设 fps=120\n");
+                    }
+                }
+            }
+            return link;
+        };
+        method_setImplementation(mCreate, imp_implementationWithBlock(createBlock));
+        hookedCreate = YES;
+    }
+
+    r1999_log("[r1999shell] CADisplayLink 帧率 hook 已启用 (target=%ld, fps=%d, range=%d, create=%d)\n",
+              (long)cap, hookedFPS, hookedRange, hookedCreate);
 }
 
 /* =================== 4) UnityFramework 动态扫描与内存补丁 =================== */
@@ -576,7 +742,10 @@ static int r1999_patch_unity_image(const struct mach_header_64 *hdr, intptr_t sl
         uint32_t wantNew  = R1999_INSN_MOVK_PATCHED | matchedRd;
         uint32_t cur = *(const uint32_t *)threshAddr;
 
-        if (cur == wantOrig) {
+        if (cur == wantNew) {
+            r1999_log("[r1999shell] 黑边阈值已是 0.7537f（磁盘预补丁生效） @ +0x%lx\n",
+                      (unsigned long)(threshAddr - info.imageBase));
+        } else if (cur == wantOrig) {
             if (r1999_protect_page(threshAddr, R1999_PROT_RWX)) {
                 *(uint32_t *)threshAddr = wantNew;
                 sys_icache_invalidate((void *)threshAddr, sizeof(uint32_t));
@@ -584,10 +753,9 @@ static int r1999_patch_unity_image(const struct mach_header_64 *hdr, intptr_t sl
                 r1999_log("[r1999shell] 黑边阈值 0.01f -> 0.7537f @ +0x%lx\n",
                           (unsigned long)(threshAddr - info.imageBase));
             } else {
+                r1999_log("[r1999shell] 运行时改写黑边阈值受限于 W^X 保护，请在助手中重新部署以应用磁盘预补丁\n");
                 ok = 0;
             }
-        } else if (cur == wantNew) {
-            r1999_log("[r1999shell] 黑边阈值已是 0.7537f，跳过\n");
         } else {
             r1999_log("[r1999shell] 阈值指令异常: 0x%08x\n", cur);
             ok = 0;
@@ -611,17 +779,24 @@ static int r1999_patch_unity_image(const struct mach_header_64 *hdr, intptr_t sl
             float *f = (float *)designAddr;
             float dw = f[0];
             float dh = f[1];
-            if (dw > R1999_DESIGN_W_MIN && dw < R1999_DESIGN_W_MAX &&
-                dh > R1999_DESIGN_H_MIN && dh < R1999_DESIGN_H_MAX) {
+            float targetW = gConfig.designWidth;
+            float targetH = gConfig.designHeight;
+            if (fabsf(dw - targetW) < 0.5f && fabsf(dh - targetH) < 0.5f) {
+                r1999_log("[r1999shell] 设计分辨率已是 %.0fx%.0f（磁盘预补丁生效） @ +0x%lx\n",
+                          dw, dh, (unsigned long)(designAddr - info.imageBase));
+            } else if (dw >= R1999_DESIGN_W_MIN && dw <= R1999_DESIGN_W_MAX &&
+                       dh >= R1999_DESIGN_H_MIN && dh <= R1999_DESIGN_H_MAX) {
                 if (r1999_protect_page(designAddr, R1999_PROT_RW)) {
-                    f[0] = gConfig.designWidth;
-                    f[1] = gConfig.designHeight;
+                    f[0] = targetW;
+                    f[1] = targetH;
                     r1999_log("[r1999shell] 设计分辨率 %.0fx%.0f -> %.0fx%.0f @ +0x%lx\n",
-                              dw, dh, gConfig.designWidth, gConfig.designHeight,
+                              dw, dh, targetW, targetH,
                               (unsigned long)(designAddr - info.imageBase));
+                } else {
+                    r1999_log("[r1999shell] 运行时改写设计分辨率受限于内存写保护，请在助手中重新部署以应用磁盘预补丁\n");
                 }
             } else {
-                r1999_log("[r1999shell] 设计分辨率当前值为 %.1fx%.1f，非默认 1920x1080，跳过改写\n",
+                r1999_log("[r1999shell] 设计分辨率当前值为 %.1fx%.1f，超出安全范围，跳过改写\n",
                           dw, dh);
             }
         } else {
@@ -758,9 +933,13 @@ int r1999_main(int argc, char **argv, char **envp, char **apple)
 
     @autoreleasepool {
         r1999_log_open();
-        r1999_log("[r1999shell] === 启动 v2.0 ===\n");
+        r1999_log("[r1999shell] === 启动 ===\n");
 
         r1999_load_config();
+        if (gConfig.enableMetalHUD) {
+            setenv("MTL_HUD_ENABLED", "1", 1);
+            r1999_log("[r1999shell] 已启用 Metal Performance HUD (MTL_HUD_ENABLED=1)\n");
+        }
         r1999_ensure_playtools();
         r1999_hook_background_session();
         r1999_hook_displaylink();

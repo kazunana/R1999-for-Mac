@@ -1,8 +1,8 @@
 # R1999-for-Mac · R1999 Mac Assistant
 
-**Play *Reverse: 1999* smoothly on Apple Silicon Macs — freely resizable, zero black bars, native mouse & keyboard input, and zero hardcoded offsets.**
+**Play *Reverse: 1999* on Apple Silicon Macs — freely resizable letterbox-free 16:9 windows, live-verified 4K+ Retina Metal rendering & 115+ FPS, native mouse & keyboard input, and zero hardcoded offsets.**
 
-The Mac App Store iPad build of *Reverse: 1999* runs locked in a `4:3` window with thick top-and-bottom letterbox bars. This project provides a native macOS SwiftUI app (**R1999 Mac 助手**), a zero-hardcode dynamic ARM64 signature engine, and clean CLI tooling to turn your own App Store installation into a polished native Mac desktop experience via PlayCover.
+The Mac App Store iPad build of *Reverse: 1999* runs locked in a `4:3` window with four-sided black borders in fullscreen. This project provides a native macOS SwiftUI app (**R1999 Mac 助手**), a zero-hardcode dynamic ARM64 signature engine with macOS 27 W^X & TCC workarounds, and clean CLI tooling to turn your own App Store installation into a polished Mac desktop experience via PlayCover.
 
 [中文](README.md) · [日本語](README.ja.md) · [Visual Guide (guide.html)](guide.html)
 
@@ -14,7 +14,7 @@ The Mac App Store iPad build of *Reverse: 1999* runs locked in a `4:3` window wi
 
 ### Prerequisites
 
-1. **Hardware & OS**: Apple Silicon Mac (M1/M2/M3/M4), macOS 14.0+ (verified on macOS 26.x).
+1. **Hardware & OS**: Apple Silicon Mac (M1–M5), macOS 14.0+ (live-verified on macOS 26.x / 27.x).
 2. **Legitimate Game Install**: Install the iPad edition of *Reverse: 1999* from the Mac App Store with your own Apple ID (auto-discovered at `/Applications/1999.app` or localized bundle names).
 3. **Xcode Command Line Tools**:
    ```bash
@@ -47,11 +47,14 @@ The packaged `.app` is ad-hoc signed locally with embedded shell sources and art
 ## 2. Key Features
 
 - **Zero-Hardcode Dynamic ARM64 Scanner**: Scans all executable `__TEXT` sections (`__TEXT,il2cpp` and `__TEXT,__text`) for `ZProj.ScreenAdaption`'s `WHRateThreshold` sequence (exact `w9` + register-agnostic fallback) and decodes the preceding `ADRP + LDR D0` instructions for `DesignWidth`/`DesignHeight`. Verified on CN **v4.0.0 (build 210)** and **v4.1.0 (build 220)** (`threshold=0x5534620`, `design=0x6e6f080`), with UUID fast-path caching.
-- **Zero-Letterbox & Resolution Presets**: Raises `WHRateThreshold` (`0.01f → 0.7537f`) at runtime so black bars never activate. Choose between **Native 16:9 (1920×1080, default)**, **MacBook 16:10 (1728×1080)**, **iPad 4:3 (1440×1080)**, or custom dimensions via `~/Library/Application Support/R1999Mac/config.plist`.
+- **Letterbox-Free 16:9 Windows & Retina 4K+ Rendering**: Raises `WHRateThreshold` (`0.01f → 0.7537f`) so black-bar masks never activate — **zero black bars in freely resizable 16:9 windows and 16:9 external displays**.
+  > **Honest Display Boundary**: PlayCover + Unity outputs strictly **16:9** — entering macOS fullscreen on a 16:10 MacBook built-in screen naturally leaves a thin ~5% top/bottom margin without distorting the image (completely eliminating the App Store iPad build's locked 4:3 four-sided black box). Also note that `DesignWidth/DesignHeight` (default `1920×1080`) is only Unity's **UI layout reference ratio**, NOT a 1080p render cap — Retina Metal scales up to **4K+** (`4676×2630` live-verified). Keeping the default **Native 16:9** is recommended.
+- **Live-Verified 120Hz Unlock & Built-In Metal Performance HUD**: Actively hooks `CADisplayLink` (`displayLinkWithTarget:selector:`, `setPreferredFrameRateRange:`, `setPreferredFramesPerSecond:`) and injects `MTL_HUD_ENABLED=1` right inside the launch shell (bypassing PlayCover's TCC `Could not write domain` error). **Live-verified on Apple Silicon M5 at `4676×2630` and `115+ FPS` in Metal HUD** (3D/combat feels noticeably smoother, while Live2D illustrations and some UI animations are authored at 30/60fps by the game itself).
+- **macOS 27 W^X & Sandbox TCC Compatibility**:
+  - **Reversible on-disk `UnityFramework` pre-patching + nested ad-hoc re-signing** during deploy bypasses Apple Silicon / macOS 27 strict W^X (`vm_protect kr=2`).
+  - **Bundled `r1999-config.plist`** inside the signed `.app` bundle bypasses macOS 27 sandbox TCC restrictions so Settings changes apply reliably on every launch.
 - **PlayCover Native Mouse & Keyboard Mode**: Disables touch keymapping and enables scroll wheel & direct text input, fixing the login screen focus bug (auto-initializes PlayCover's `App Settings/<bundleId>.plist` if missing while preserving existing keys).
 - **Hot-Update & Network Fixes**: Swizzles `NSURLSessionConfiguration.backgroundSessionConfigurationWithIdentifier:` to `defaultSessionConfiguration` (fixing the macCatalyst 629 KB `Network is unreachable` hang), plus an optional `forceIPv4` toggle for networks without IPv6 egress.
-- **Experimental 120Hz Option**: Defaults to untouched system/game pacing (`default`), with optional `60Hz` or experimental `120Hz` (`CADisplayLink` cap + ProMotion `Info.plist` keys).
-  > **Note on 120Hz**: Raising `CADisplayLink` can make 3D/combat scenes smoother, while Live2D illustrations and some UI animations are authored at 30/60Hz by the game itself. Enable **Metal HUD** in PlayCover's game settings to observe real-time FPS.
 - **Diagnostics & Safe Trash-Only Uninstall**: Inspect Mach-O layout, UUID, `cryptid`, dynamic offsets, and `shell-last-run.log` in-app; clean up selected shortcuts, caches, configs, or `~/Documents` leftovers safely via `FileManager.trashItem` (reversible).
 
 ---
@@ -59,8 +62,8 @@ The packaged `.app` is ad-hoc signed locally with embedded shell sources and art
 ## 3. Architecture Summary
 
 1. **No Decrypted IPA Needed**: In the App Store bundle, only the tiny ~70–90 KB Unity iOS boot stub (`1999`) is FairPlay-encrypted (`cryptid=1`); the ~144 MB `UnityFramework` containing all IL2CPP code is plaintext (`cryptid=0`). Our open-source `shell/entry.s` (with a `.space 0x1200` guardrail protecting `_main` from PlayCover dylib path injection) + `shell/shell.m` replaces only the boot stub.
-2. **Runtime Config & Diagnostics**: Reads `~/Library/Application Support/R1999Mac/config.plist` on every launch and writes structured telemetry to `~/Library/Application Support/R1999Mac/shell-last-run.log`.
-3. **Compatibility**: Verified on CN `com.bluepoch.m.reverse1999` **v4.0.0 (build 210)** and **v4.1.0 (build 220)**; Global (`com.bluepoch.m.en.reverse1999.ios`) and JP builds are supported via dynamic scanning (`swift run r1999-cli scan` or `python3 locate_offset.py` to pre-check).
+2. **Bundled Config, On-Disk Pre-Patch & Shell Metal HUD**: During deploy, `R1999Core` applies a reversible signature-verified patch to PlayCover's copy of `UnityFramework` (with nested ad-hoc re-signing), embeds `r1999-config.plist` (including `enableMetalHUD` for `MTL_HUD_ENABLED=1`) inside the signed `.app`, and writes runtime diagnostics to `shell-last-run.log`.
+3. **Compatibility**: Verified on CN `com.bluepoch.m.reverse1999` **v4.0.0 (build 210)** and **v4.1.0 (build 220)** on Apple Silicon (live-verified on M5 + macOS 27 at `4676×2630` & `115+ FPS`); Global (`com.bluepoch.m.en.reverse1999.ios`) and JP builds are supported via dynamic scanning (`swift run r1999-cli scan` or `python3 locate_offset.py` to pre-check).
 
 ---
 

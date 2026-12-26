@@ -224,7 +224,7 @@ public struct DiagnosticsView: View {
                     .disabled(viewModel.lastShellLog.isEmpty)
 
                     Button {
-                        viewModel.revealFile(viewModel.paths.shellLastRunLogURL)
+                        viewModel.revealFile(viewModel.latestShellLogURL ?? viewModel.paths.shellLastRunLogURL)
                     } label: {
                         Label("在 Finder 中定位", systemImage: "folder")
                     }

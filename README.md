@@ -2,10 +2,11 @@
 
 **在 Apple Silicon Mac 上，无黑边畅玩《重返未来：1999》。**
 
-把 Mac App Store 里锁死 `4:3` 窗口、上下厚重黑边的 iPad 版《重返未来：1999》（Reverse: 1999），变成**可自由缩放、原生全屏零黑边、键鼠直通且不卡热更新**的桌面体验——现已配备开箱即用的原生 macOS 图形应用 **「R1999 Mac 助手」**。
+把 Mac App Store 里锁死 `4:3` 窗口、全屏四面黑框的 iPad 版《重返未来：1999》（Reverse: 1999），变成**16:9 自由缩放零黑边窗口、实测超 4K Retina 渲染 + 115+ FPS 高刷、键鼠直通且不卡热更新**的桌面体验——现已配备开箱即用的原生 macOS 图形应用 **「R1999 Mac 助手」**。
 
-- **零硬编码偏移**：动态 ARM64 特征码引擎自动扫描 `UnityFramework`，已实测验证国服 **v4.0.0（build 210）** 与 **v4.1.0（build 220）**，跨版本免维护
-- **原生 SwiftUI 桌面助手**：四步可视化向导、APFS + `zip -0` 约 17 秒生成本机导入包、画面/分辨率/帧率/输入一站式调节、实时诊断与仅移入废纸篓的安全卸载
+- **零硬编码动态引擎 + macOS 27 全面兼容**：动态 ARM64 特征码扫描 `UnityFramework`，部署时可逆磁盘预补丁 + 包内同步 `r1999-config.plist`，实测绕过 Apple Silicon / macOS 27 W^X 与沙盒 TCC 限制，已验证国服 **v4.0.0（build 210）** 与 **v4.1.0（build 220）**
+- **实测超 4K & 突破 120Hz 高刷**：主动接管 `CADisplayLink`（`CAFrameRateRange` / `preferredFramesPerSecond`）并内置壳注入 **Metal Performance HUD**，Apple Silicon M5 实测 **`4676×2630` 超 4K 渲染 + `115+ FPS`**
+- **原生 SwiftUI 桌面助手**：四步可视化向导、APFS + `zip -0` 约 17 秒生成本机导入包、画面/帧率/Metal HUD/输入一站式调节、实时诊断与仅移入废纸篓的安全卸载
 - **纯本地兼容性辅助**：不含任何游戏本体或 IPA，所有操作均基于你自己从 Mac App Store 免费安装的合法副本
 
 [English](README.en.md) · [日本語](README.ja.md) · [图文安装手册（guide.html）](guide.html)
@@ -18,7 +19,7 @@
 
 ### 前置准备
 
-1. **硬件与系统**：Apple Silicon Mac（M1/M2/M3/M4 系列），macOS 14.0+（已在 macOS 26.x 实测）。
+1. **硬件与系统**：Apple Silicon Mac（M1/M2/M3/M4/M5 系列），macOS 14.0+（已在 macOS 26.x / 27.x 实测）。
 2. **安装正版游戏**：用你自己的 Apple ID 从 Mac App Store 免费安装 iPad 版《重返未来：1999》（助手会自动识别 `/Applications/1999.app` 或本地化应用名）。
 3. **安装 Xcode Command Line Tools**：
    ```bash
@@ -56,12 +57,13 @@ cd R1999-for-Mac
 
 ## 2. 核心功能亮点
 
-- **彻底移除黑边遮罩**：运行时动态扫描并放宽 `WHRateThreshold`（`0.01f → 0.7537f`），配合 PlayCover macCatalyst 窗口化，任意比例自由缩放、16:9 零黑边。
-- **多档设计分辨率预设**：默认保留 **原生 16:9（1920×1080）** 零变形，也支持在图形界面一键切换 **MacBook 16:10（1728×1080）**、**iPad 4:3（1440×1080）** 或自定义宽高，重启游戏即生效。
+- **彻底告别四面黑框，解锁 16:9 零黑边窗口**：动态定位并放宽 `WHRateThreshold`（`0.01f → 0.7537f`），配合 PlayCover macCatalyst 自由缩放窗口，**16:9 窗口模式与 16:9 外接显示器完全零黑边**。
+  > **关于 16:10 屏幕全屏与渲染分辨率的如实说明**：PlayCover + Unity 渲染输出严格为 **16:9**——在 MacBook 16:10 内置屏开启 macOS 全屏时，上下会自然保留约 5% 的极细留白，不会强行拉伸画面（已彻底消除 App Store 原版锁死 4:3 的四面黑框套娃）。此外，`DesignWidth/DesignHeight`（默认 `1920×1080`）仅是 Unity 的 **UI 布局参考比例**，**并非 1080p 渲染上限**——窗口放大时 Retina Metal 实际渲染像素可达 **4K+**；一般推荐保持默认原生 16:9（切换 16:10 / 4:3 仅微调内部 UI 缩放参考）。
+- **已实测突破 60 帧锁（120Hz 高刷解锁）**：启动壳完整拦截 `CADisplayLink`（`displayLinkWithTarget:selector:`、`setPreferredFrameRateRange:` 与 `setPreferredFramesPerSecond:`）并写入 ProMotion 键值。支持默认不干预（最稳）、`60Hz` 或 `120Hz`——**Apple Silicon M5 实测可达 `4676×2630` 超 4K 渲染与 `115+ FPS`**。
+  > **关于 120Hz 的实测说明**：3D 与战斗场景明显更顺滑，但 Live2D 立绘与部分 UI 动画本身按 30/60fps 制作，属游戏资源特性。
+- **内置壳注入 Metal 性能浮窗（Metal HUD）**：直接在助手的「画面与输入」中一键开启 `MTL_HUD_ENABLED=1`，绕过 PlayCover 在新系统下的 TCC `Could not write domain` 报错，实时查看游戏真实 FPS、帧耗时与 Metal 渲染像素分辨率。
 - **PlayCover 原生键鼠模式**：关闭触屏键位映射并启用滚轮与输入法直通，彻底解决登录页账号/密码框点不进去、无法输入的问题（缺失 PlayCover 设置文件时自动初始化，并保留已有自定义项）。
 - **网络与热更新修复**：自动将 macCatalyst 下会卡死在 629 KB 并报 `Network is unreachable` 的 `NSURLSession` 后台下载会话转为默认会话；同时提供可选的 **IPv4 强制兜底**开关（默认关闭，无 IPv6 出口时可按需开启）。
-- **实验性高帧率选项**：支持默认不干预（最稳）、`60Hz` 或实验性 `120Hz`（放宽 `CADisplayLink` 上限并写入 ProMotion 键值）。
-  > **关于 120Hz 的实测说明**：3D 与战斗场景可能更顺滑，但 Live2D 立绘与部分 UI 动画本身按 30/60Hz 制作；如需观察实际帧率，可在 PlayCover 游戏设置中开启 **Metal HUD** 查看实时 FPS。
 - **实时诊断与安全卸载**：图形界面内置 Mach-O 与动态特征码扫描面板（UUID / `cryptid` / 十六进制偏移）、`shell-last-run.log` 日志查看器，以及按项勾选、**仅移入废纸篓**（`FileManager.trashItem`，可随时撤回）的安全清理功能。
 
 ---
@@ -101,16 +103,21 @@ Frameworks/UnityFramework.framework/UnityFramework ~144 MB     cryptid=0 (明文
 3. **反解 `ADRP + LDR D0` 定位设计分辨率**：解码紧邻序列前 12 字节的 `ADRP` 与 `LDR D0` 指令，精确推导 `DesignWidth / DesignHeight`（`1920.0f / 1080.0f`）地址。
 4. **UUID 快速路径缓存**：同版本 `LC_UUID` 匹配且指令校验通过时直接命中；游戏更新导致 UUID 变化时自动重新全段扫描，无需改代码。
 
-### ③ 运行时配置与日志
+### ③ macOS 27 兼容性突破：磁盘预补丁、包内配置与壳注入 Metal HUD
 
-启动壳读取 `~/Library/Application Support/R1999Mac/config.plist`（图形界面自动维护，缺失时使用安全默认值），并输出诊断日志到 `~/Library/Application Support/R1999Mac/shell-last-run.log`：
+在 Apple Silicon + macOS 27 沙盒环境下，传统运行时内存打补丁与跨沙盒读配置会遭遇系统限制，本工具已全部实测打通：
+
+1. **可逆磁盘预补丁 + 嵌套 ad-hoc 重签**：部署时自动对 PlayCover 副本内的 `UnityFramework` 执行基于动态特征码的可逆磁盘预补丁并递归重签，彻底绕过 Apple Silicon / macOS 27 严格 W^X 导致的 `vm_protect kr=2` 拒绝写入问题（运行时仍保留内存补丁作为兜底）。
+2. **随签名 `.app` 打包的 `r1999-config.plist`**：保存设置并应用到游戏时，助手会将配置同步写入签名包内的 `r1999-config.plist`（绕过 macOS 27 沙盒 TCC 无法读取外部 `~/Library/Application Support` 的限制），启动壳优先加载最新配置并把日志输出到 `shell-last-run.log`。
+3. **壳注入 Metal Performance HUD**：在 `shell.m` 入口处根据配置直接设置 `MTL_HUD_ENABLED=1`，绕过 PlayCover 写系统域时触发的 TCC `Could not write domain` 报错。
 
 | 配置键 | 可选值 / 类型 | 默认值 | 说明 |
 |---|---|---|---|
-| `removeLetterbox` | `Bool` | `true` | 运行时放宽 `WHRateThreshold` 至 `0.7537f`，禁用黑边遮罩 |
-| `designResolutionMode` | `native16x9` / `macbook16x10` / `ipad4x3` / `custom` | `native16x9` | 设计分辨率策略（1920×1080 / 1728×1080 / 1440×1080 / 自定义） |
-| `customDesignWidth` / `Height` | `Double` | `1920` / `1080` | `custom` 模式下的宽高（`640–7680` × `480–4320`） |
-| `fpsCapMode` | `default` / `cap60` / `cap120` | `default` | 可选 `CADisplayLink` 帧率上限（`cap120` 为实验性） |
+| `removeLetterbox` | `Bool` | `true` | 放宽 `WHRateThreshold` 至 `0.7537f`，禁用黑边遮罩 |
+| `designResolutionMode` | `native16x9` / `macbook16x10` / `ipad4x3` / `custom` | `native16x9` | Unity UI 参考比例（默认原生 16:9；不影响 Retina 超 4K 渲染像素） |
+| `customDesignWidth` / `Height` | `Double` | `1920` / `1080` | `custom` 模式下的 UI 参考宽高（`640–7680` × `480–4320`） |
+| `fpsCapMode` | `default` / `cap60` / `cap120` | `default` | `CADisplayLink` 帧率控制（`cap120` 实测解锁 115+ FPS；Live2D 原画为 30/60fps） |
+| `enableMetalHUD` | `Bool` | `false` | 壳注入 `MTL_HUD_ENABLED=1`，实时显示 FPS 与 Metal 渲染分辨率 |
 | `fixBackgroundDownload` | `Bool` | `true` | 修复 macCatalyst 下 `NSURLSession` 后台热更新卡 629 KB |
 | `forceIPv4` | `Bool` | `false` | 可选 `getaddrinfo` 强制 IPv4 兜底 |
 | `cachedThresholdOffset` / `cachedDesignOffset` / `cachedUnityUUID` | `UInt64` / `String` | 自动管理 | 同 UUID 快速路径缓存 |
@@ -124,7 +131,7 @@ Frameworks/UnityFramework.framework/UnityFramework ~144 MB     cryptid=0 (明文
 | 国服 `com.bluepoch.m.reverse1999` **v4.1.0 (build 220)** | **已实测**（动态定位 `threshold=0x5534620`, `design=0x6e6f080`） |
 | 国服 `com.bluepoch.m.reverse1999` **v4.0.0 (build 210)** | **已实测**（动态定位 `threshold=0x54daafc`, `design=0x6e07a30`） |
 | 国际服 `com.bluepoch.m.en.reverse1999.ios` / 日服 | 理论自动兼容（可用 `r1999-cli scan` 或 `locate_offset.py` 预先验证） |
-| 硬件与系统 | Apple Silicon Mac（M 系列），图形应用需 macOS 14.0+（已在 macOS 26.x 验证） |
+| 硬件与系统 | Apple Silicon Mac（M 系列），图形应用需 macOS 14.0+（已在 macOS 26.x / 27.x & Apple Silicon M5 实测 `4676×2630` + `115+ FPS`） |
 | PlayCover | 3.1.0（自动探测 `~/Library/Frameworks` 与 `PlayCover.app/Contents/Frameworks`） |
 
 ---

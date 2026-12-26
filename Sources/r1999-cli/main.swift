@@ -233,6 +233,8 @@ private func runControls(args: [String]) throws {
         print("Bundle ID         : \(bundleId)")
         print("设置文件存在      : \(exists ? "是" : "否（使用默认值）")")
         print("当前输入模式      : \(settings.controlMode.displayName) (keymapping=\(settings.keymapping))")
+        print("窗口比例模式      : \(settings.windowMode.displayName) (resolution=\(settings.resolution), resizableAspectRatioType=\(settings.resizableAspectRatioType))")
+        print("Metal 性能浮窗    : \(settings.metalHUD)")
         print("输入框禁用映射    : \(settings.noKMOnInput)")
         print("鼠标滚轮支持      : \(settings.enableScrollWheel)")
         print("隐藏标题栏        : \(settings.hideTitleBar)")
@@ -264,6 +266,7 @@ private func runConfig(args: [String]) throws {
         print("  fpsCapMode            = \(cfg.fpsCapMode.rawValue)")
         print("  fixBackgroundDownload = \(cfg.fixBackgroundDownload)")
         print("  forceIPv4             = \(cfg.forceIPv4)")
+        print("  enableMetalHUD        = \(cfg.enableMetalHUD)")
         if let off = cfg.cachedThresholdOffset {
             print(String(format: "  cachedThresholdOffset = 0x%llx", off))
         }
@@ -309,6 +312,8 @@ private func runConfig(args: [String]) throws {
             cfg.fixBackgroundDownload = boolVal
         case "forceIPv4":
             cfg.forceIPv4 = boolVal
+        case "enableMetalHUD":
+            cfg.enableMetalHUD = boolVal
         default:
             throw R1999Error.invalidPlist("未知配置项: \(key)")
         }
